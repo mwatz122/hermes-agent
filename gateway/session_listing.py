@@ -46,9 +46,11 @@ class _OffsetWalk:
 
 
 class _KeyWalk:
-    """``order: "oldest"``: ``(started_at, id)`` oldest first (``SessionOrder.STARTED_AT_ASC``), resumed after the key
-    of the last row examined. No write moves that key, so activity, hiding, archiving or deleting a row never makes a
-    walk skip another one, and a conversation started (or a local lineage reset) mid-walk sorts after it."""
+    """``order: "oldest"``: the stored ``(started_at, id)``, oldest first (``SessionOrder.STARTED_AT_ASC``), resumed
+    after the key of the last row examined, exactly as stored (``SessionListEntry.order_key``). No write moves that
+    key, so activity, hiding, archiving or deleting a row never makes a walk skip another one, and a conversation
+    started (or a local lineage reset) mid-walk sorts after it. A key storage cannot hand back to compare against
+    (a damaged cell) ends the call with ``storage_unavailable`` rather than a walk that restarts or skips."""
 
     tag, order = 'k1', 'STARTED_AT_ASC'
 
@@ -57,19 +59,42 @@ class _KeyWalk:
 
     @staticmethod
     def valid(held):
-        return (len(held) == 2 and type(held[0]) in (int, float) and math.isfinite(held[0])
-                and isinstance(held[1], str) and 0 < len(held[1]))
+        return (len(held) == 2 and _storable(held[0]) and isinstance(held[1], str) and 0 < len(held[1])
+                and _storable(held[1]))
 
     def window(self, listing):
         from persistence.conversation.sessions import SessionWindow
-        return dataclasses.replace(listing, after=self.key), SessionWindow(limit=_BATCH)
+        return dataclasses.replace(listing, after=self._resumable()), SessionWindow(limit=_BATCH)
 
     def passed(self, entry):
-        # The stored row's key: a projected compression root keeps its own started_at and names itself in lineage_root_id.
-        self.key = (entry.session.started_at, entry.lineage_root_id or entry.session.session_id)
+        self.key = () if entry.order_key is None else entry.order_key  # no key to resume on: refused, never a restart
 
     def held(self):
-        return list(self.key)
+        return list(self._resumable())
+
+    def _resumable(self):
+        """The key the next read resumes after (None: the walk's start). A key it cannot bind back (missing, a
+        non-finite or out-of-range cell) is refused only when a read or a cursor would resume on it."""
+        if self.key is None:
+            return None
+        if not self.valid(list(self.key)):
+            raise AuthorityRefusal('storage_unavailable')
+        return tuple(self.key)
+
+
+def _storable(value):
+    """Whether *value* binds as the SQLite cell it came from: a finite float, a 64-bit integer, or UTF-8 text."""
+    if type(value) is float:
+        return math.isfinite(value)
+    if type(value) is int:
+        return -2**63 <= value < 2**63
+    if type(value) is str:
+        try:
+            value.encode('utf-8')
+        except UnicodeEncodeError:
+            return False
+        return True
+    return False
 
 
 _WALKS = {'recent': _OffsetWalk, 'oldest': _KeyWalk}
@@ -219,8 +244,8 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
     *query*: only titles or ids containing it (``list_sessions_rich(search_query=)``). *cursor*: continue after
     the page that returned it; ``next_cursor`` is None once the storage listing is exhausted. *order*: ``recent``
     (the picker's) or ``oldest``, the walk whose null ``next_cursor`` proves every conversation listable for the
-    whole walk was listed (``_KeyWalk``). A cursor holds the position of a row this call listed, never one it skipped:
-    a call stops reading at the row that fills its page.
+    whole walk was listed (``_KeyWalk``). A cursor holds the position of the stored row behind a conversation this
+    call listed, never of one it skipped: a call stops reading at the row that fills its page.
     """
     if actor.profile_id != authority.profile_id:
         raise AuthorityRefusal('profile_mismatch')

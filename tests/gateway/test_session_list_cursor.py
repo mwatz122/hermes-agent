@@ -193,6 +193,7 @@ async def test_the_oldest_walk_lists_every_conversation_once_even_as_rows_change
             # The cursor resumes after the last row its own page listed, never after a row the page skipped.
             tag, _, last_id, _ = _held(cursor)
             assert (tag, last_id) == ('k1', pages[-1][-1])
+            assert len(pages) < 100
         assert all(len(page) == 7 for page in pages[:-1])
         assert [sid for page in pages for sid in page] == offered
 
@@ -211,6 +212,25 @@ async def test_the_oldest_walk_lists_every_conversation_once_even_as_rows_change
     assert reads[0] is None and reads[1][1] == 's199'
     assert [row['id'] for row in during['sessions']] == offered
     assert during['next_cursor'] is None
+
+
+@pytest.mark.asyncio
+async def test_the_oldest_walk_lists_a_compressed_conversation_once_under_its_current_segment(tmp_path, monkeypatch):
+    # s01 was compressed into s01-tip: the walk lists the tip in the root's place, and a page ending on it resumes
+    # after the root's stored row (the tip is never listed again on its own).
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+    rows = [(f's{n:02}', None, True) for n in range(4)]
+    async with _stored(tmp_path, monkeypatch, rows) as listing:
+        db = listing.db
+        db.sessions.reopen('s01')
+        db.sessions.end('s01', 'compression')
+        seed_session(db, 's01-tip', 'cli', model='m', cwd=str(tmp_path), parent_session_id='s01')
+        seed_messages(db, 's01-tip', {'role': 'user', 'content': 'continued'})
+        db.sessions.end('s01-tip', 'cli_exit')
+        whole = [row['id'] for row in (await listing(scope='stored', order='oldest'))['result']['sessions']]
+        pages = await _follow(listing, order='oldest', limit=1)
+        assert [sid for page in pages for sid in page] == whole
+        assert 's01' not in whole and whole.count('s01-tip') == 1 and len(whole) == 4
 
 
 @pytest.mark.asyncio
@@ -240,12 +260,16 @@ async def test_order_refusals(tmp_path, monkeypatch):
             {'scope': 'stored', 'order': 'oldest', 'cursor': recent},
             {'scope': 'stored', 'order': 'oldest', 'include_hidden': True, 'cursor': oldest},
             {'scope': 'stored', 'order': 'oldest', 'workspace': str(tmp_path / 'x'), 'cursor': oldest},
-            # A key no listed row can have.
-            {'scope': 'stored', 'order': 'oldest', 'cursor': _forged(oldest, f1='1700000000')},
+            # A key no stored row can have, or that SQLite cannot bind back.
+            {'scope': 'stored', 'order': 'oldest', 'cursor': _forged(oldest, f1=None)},
             {'scope': 'stored', 'order': 'oldest', 'cursor': _forged(oldest, f1=True)},
+            {'scope': 'stored', 'order': 'oldest', 'cursor': _forged(oldest, f1=[1.0])},
             {'scope': 'stored', 'order': 'oldest', 'cursor': _forged(oldest, f1=float('inf'))},
+            {'scope': 'stored', 'order': 'oldest', 'cursor': _forged(oldest, f1=10**400)},
+            {'scope': 'stored', 'order': 'oldest', 'cursor': _forged(oldest, f1=2**64)},
             {'scope': 'stored', 'order': 'oldest', 'cursor': _forged(oldest, f2='')},
             {'scope': 'stored', 'order': 'oldest', 'cursor': _forged(oldest, f2=7)},
+            {'scope': 'stored', 'order': 'oldest', 'cursor': _forged(oldest, f2=chr(0xD800))},
         ]
         for params in refused:
             reply = await listing(**params)

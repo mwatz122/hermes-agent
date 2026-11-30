@@ -5422,6 +5422,7 @@ export interface CanonicalListParams {
   picker?: boolean
   query?: string | null
   cursor?: string | null
+  order?: 'recent' | 'oldest'
 }
 export interface CanonicalListResult {
   sessions: CanonicalSessionListRow[]
