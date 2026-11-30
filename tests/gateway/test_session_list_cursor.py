@@ -11,7 +11,8 @@ import pytest
 async def _stored(tmp_path, monkeypatch, rows, cwd=None):
     """A native reader over old local rows *rows*: ``(id, title, offered)``, oldest first. A row that is not
     offered belongs to another profile, so the stored listing reads it from storage and skips it.
-    *cwd*: the folder the rows ran in (default: *tmp_path*)."""
+    *cwd*: the folder the rows ran in (default: *tmp_path*). The listing carries the store (``db``) and the
+    connection (``native``)."""
     from gateway import run
     from gateway.config import GatewayConfig
     from gateway.session import SessionStore
@@ -37,6 +38,7 @@ async def _stored(tmp_path, monkeypatch, rows, cwd=None):
 
     async def listing(**params):
         return await native.dispatch({'id': 1, 'method': 'session.list', 'params': params})
+    listing.db, listing.native = db, native
     try:
         yield listing
     finally:
@@ -44,9 +46,9 @@ async def _stored(tmp_path, monkeypatch, rows, cwd=None):
         store.close_all_db_handles()
 
 
-async def _follow(listing, **params):
-    """Every page of a stored listing, following ``next_cursor`` until it is null."""
-    pages, cursor = [], None
+async def _follow(listing, cursor=None, **params):
+    """Every page of a stored listing, following ``next_cursor`` (from *cursor*, else the first page) until it is null."""
+    pages = []
     while True:
         reply = await listing(scope='stored', **params, **({'cursor': cursor} if cursor else {}))
         assert 'result' in reply, reply
@@ -123,6 +125,127 @@ async def test_cursor_and_query_refusals(tmp_path, monkeypatch):
             {'scope': 'stored', 'cursor': 'not a cursor'},
             {'scope': 'stored', 'cursor': cursor[:-4]},
             {'scope': 'stored', 'query': 'needle', 'cursor': too_large},
+        ]
+        for params in refused:
+            reply = await listing(**params)
+            assert reply['error']['data']['reason'] == 'invalid_params', (params, reply)
+
+
+def _held(cursor):
+    """The fields an issued cursor carries: its tag, the position, then the binding digest."""
+    return json.loads(base64.urlsafe_b64decode(cursor + '=' * (-len(cursor) % 4)))
+
+
+def _forged(cursor, **fields):
+    """*cursor* with held fields replaced by index (``f1=...`` replaces field 1)."""
+    held = _held(cursor)
+    for name, value in fields.items():
+        held[int(name[1:])] = value
+    return base64.urlsafe_b64encode(json.dumps(held).encode()).decode().rstrip('=')
+
+
+def _conversation(db, sid, tmp_path):
+    """One more old local conversation of this profile, started now."""
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+    seed_session(db, sid, 'cli', model='m', cwd=str(tmp_path))
+    seed_messages(db, sid, {'role': 'user', 'content': f'{sid} question'})
+    db.sessions.end(sid, 'cli_exit')
+
+
+@pytest.mark.asyncio
+async def test_the_oldest_walk_misses_nothing_that_stays_listable_while_the_store_changes(tmp_path, monkeypatch):
+    from tests.fixtures.storage_seed import seed_messages
+    rows = [(f's{n:02}', None, True) for n in range(12)]
+    async with _stored(tmp_path, monkeypatch, rows) as listing:
+        db = listing.db
+        first = (await listing(scope='stored', order='oldest', limit=5))['result']
+        listed = [row['id'] for row in first['sessions']]
+        # Between pages: two listed rows leave, a later one gains activity, a new conversation starts.
+        db.sessions.set_hidden('s03', True)
+        db.sessions.set_archived('s04', True)
+        seed_messages(db, 's09', {'role': 'user', 'content': 'back again'})
+        _conversation(db, 's99', tmp_path)
+        pages = await _follow(listing, first['next_cursor'], order='oldest', limit=5)
+        listed += [sid for page in pages for sid in page]
+        assert listed == [sid for sid, _, _ in rows] + ['s99']
+
+
+@pytest.mark.asyncio
+async def test_the_oldest_walk_lists_every_conversation_once_even_as_rows_change_between_storage_reads(
+        tmp_path, monkeypatch):
+    # Every third storage row belongs to another profile: 160 of 240 are offered, so one call reads two 200-row
+    # storage batches.
+    from persistence.sqlite.conversation.sessions import SQLiteSessionRepository
+    from tests.fixtures.storage_seed import seed_messages
+    rows = [(f's{n:03}', None, n % 3 != 1) for n in range(240)]
+    offered = [sid for sid, _, mine in rows if mine]
+    read = SQLiteSessionRepository.list_sessions
+    reads = []
+    async with _stored(tmp_path, monkeypatch, rows) as listing:
+        pages, cursor = [], None
+        while True:
+            reply = (await listing(scope='stored', order='oldest', limit=7,
+                                   **({'cursor': cursor} if cursor else {})))['result']
+            pages.append([row['id'] for row in reply['sessions']])
+            cursor = reply['next_cursor']
+            if cursor is None:
+                break
+            # The cursor resumes after the last row its own page listed, never after a row the page skipped.
+            tag, _, last_id, _ = _held(cursor)
+            assert (tag, last_id) == ('k1', pages[-1][-1])
+        assert all(len(page) == 7 for page in pages[:-1])
+        assert [sid for page in pages for sid in page] == offered
+
+        # One call: between its two storage reads a row the first read listed is hidden and a row of the second
+        # gains activity; neither moves where the second read starts.
+        def change_between_reads(self, query, window, *, compact_rows=False):
+            if reads:
+                assert listing.db.sessions.set_hidden('s000', True)
+                seed_messages(listing.db, 's230', {'role': 'user', 'content': 'back again'})
+            reads.append(query.after)
+            return read(self, query, window, compact_rows=compact_rows)
+
+        with monkeypatch.context() as hook:
+            hook.setattr(SQLiteSessionRepository, 'list_sessions', change_between_reads)
+            during = (await listing(scope='stored', order='oldest'))['result']
+    assert reads[0] is None and reads[1][1] == 's199'
+    assert [row['id'] for row in during['sessions']] == offered
+    assert during['next_cursor'] is None
+
+
+@pytest.mark.asyncio
+async def test_the_runtime_advertises_the_stable_walk(tmp_path, monkeypatch):
+    async with _stored(tmp_path, monkeypatch, []) as listing:
+        described = await listing.native.dispatch({'id': 2, 'method': 'runtime.describe', 'params': {}})
+        assert 'session-list-stable-walk-v1' in described['result']['capabilities']
+
+
+@pytest.mark.asyncio
+async def test_order_refusals(tmp_path, monkeypatch):
+    rows = [(f's{n}', f'needle {n}', True) for n in range(4)]
+    async with _stored(tmp_path, monkeypatch, rows) as listing:
+        oldest = (await listing(scope='stored', order='oldest', limit=1))['result']['next_cursor']
+        recent = (await listing(scope='stored', limit=1))['result']['next_cursor']
+        assert 'result' in await listing(scope='stored', order='oldest', limit=2, cursor=oldest)
+        assert 'result' in await listing(scope='stored', order='recent', limit=2, cursor=recent)
+        refused = [
+            {'scope': 'stored', 'order': 'newest'},
+            {'scope': 'stored', 'order': 1},
+            {'order': 'oldest'},
+            {'scope': 'live', 'order': 'oldest'},
+            {'title': 'needle 1', 'order': 'oldest'},
+            {'scope': 'stored', 'order': 'oldest', 'query': 'needle'},
+            # A cursor pages only the order and the filters that issued it.
+            {'scope': 'stored', 'cursor': oldest},
+            {'scope': 'stored', 'order': 'oldest', 'cursor': recent},
+            {'scope': 'stored', 'order': 'oldest', 'include_hidden': True, 'cursor': oldest},
+            {'scope': 'stored', 'order': 'oldest', 'workspace': str(tmp_path / 'x'), 'cursor': oldest},
+            # A key no listed row can have.
+            {'scope': 'stored', 'order': 'oldest', 'cursor': _forged(oldest, f1='1700000000')},
+            {'scope': 'stored', 'order': 'oldest', 'cursor': _forged(oldest, f1=True)},
+            {'scope': 'stored', 'order': 'oldest', 'cursor': _forged(oldest, f1=float('inf'))},
+            {'scope': 'stored', 'order': 'oldest', 'cursor': _forged(oldest, f2='')},
+            {'scope': 'stored', 'order': 'oldest', 'cursor': _forged(oldest, f2=7)},
         ]
         for params in refused:
             reply = await listing(**params)

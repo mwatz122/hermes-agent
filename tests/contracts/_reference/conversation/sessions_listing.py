@@ -347,6 +347,10 @@ class SessionListingMixin:
         if query.order is SessionOrder.LAST_ACTIVE:
             rows = [row for row in rows if self._chain_matches(table, row, query)]
             rows.sort(key=lambda row: (*recency_key(self._effective_last_active(scope, table, row)), row["started_at"], row["session_id"]), reverse=True)
+        elif query.order is SessionOrder.STARTED_AT_ASC:
+            rows.sort(key=lambda row: (row["started_at"], row["session_id"]))
+            if query.after is not None:
+                rows = [row for row in rows if (row["started_at"].timestamp(), row["session_id"]) > tuple(query.after)]
         else:
             rows.sort(key=lambda row: (row["started_at"], row["session_id"]), reverse=True)
         rows = _window(rows, window)

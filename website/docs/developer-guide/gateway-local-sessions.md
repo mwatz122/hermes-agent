@@ -202,14 +202,26 @@ listener keeps working.
   - Each stored result carries `next_cursor`: an opaque string when more rows may follow, `null` when
     the listing is exhausted. A last page may be empty. Send it back as `cursor` to read the next
     page. The live scope is not paged: its result carries no `next_cursor`.
-  - A cursor is valid only with the `workspace`, `query` and `include_hidden` of the call that
-    returned it; `limit` and `picker` may change between pages. Any other cursor, a cursor this
-    method did not issue, or `query` / `cursor` with the live scope or with `title` answers
+  - A cursor is valid only with the `workspace`, `query`, `include_hidden` and `order` of the call
+    that returned it; `limit` and `picker` may change between pages. Any other cursor, a cursor this
+    method did not issue, or `query` / `cursor` / `order` with the live scope or with `title` answers
     `invalid_params`.
-  - On an unchanged store, following `next_cursor` to `null` lists every conversation once, in the
-    order one unpaged read would. The store can change between calls (a conversation with a new
-    message moves to the front), so a later page may repeat a row an earlier page listed: key rows
-    by `session_id`. The 200 row cap per call stays.
+  - `order: "recent"` (the default) is the picker's order: last activity, newest first. On an
+    unchanged store, following `next_cursor` to `null` lists every conversation once, in the order one
+    unpaged read would. The store can change between calls, and between the storage reads inside one
+    call: a conversation with a new message moves to the front, a hidden or archived one leaves. So a
+    later page may repeat a row an earlier page listed (key rows by `session_id`), and a walk can miss a
+    conversation and still end at `null`. Its `null` is not proof that every conversation was listed.
+  - `order: "oldest"` walks by when each conversation started, oldest first, and its cursor holds the
+    start time and id of the last conversation the page listed instead of a position. Nothing moves
+    that key after creation, so a new message, a hidden, archived or deleted row, or a conversation
+    started (or a local lineage reset) while the walk runs never makes it skip a conversation: every
+    conversation listable for the whole walk is listed, and following `next_cursor` to `null` is the
+    proof of that a client which must see every conversation (a supervisor) may rely on. Rows that
+    become listable mid-walk may or may not appear. `query` is refused with this order. Runtimes that
+    serve it advertise `session-list-stable-walk-v1`; an older runtime refuses `order` with
+    `invalid_params`, so a client never mistakes its walk for a complete one.
+  - The 200 row cap per call stays.
 - `session.transcript({session_id, subagent_id?, cursor?, limit?, order?, inline_images?})` reads a
   conversation without attaching to it (`gateway/session_stored_reads.py`). It is authorized as
   `session.resume`'s read (`SessionAuthority.authorize`, `session:read`: profile, owner or operator).
