@@ -144,6 +144,13 @@ def _window(rows: list[Any], window: SessionWindow) -> list[Any]:
     return rows[window.offset : window.offset + window.limit]
 
 
+
+def _order_key(row: Mapping[str, Any]) -> tuple[float, str]:
+    """The ``(started_at, id)`` an oldest-first listing sorts a stored row on (``SessionListEntry.order_key``): the
+    stored cell as an epoch float, an instant the store wrote or a raw cell planted as is."""
+    started = row["started_at"]
+    return (started.timestamp() if isinstance(started, datetime) else started, row["session_id"])
+
 class SessionListingMixin:
     """Listing and read verbs; ``InMemorySessionRepository`` supplies ``_backend``, ``_table``, ``_record``, ``_transcripts``, ``_message_count``, ``_last_active`` and ``_classify``."""
 
@@ -348,9 +355,9 @@ class SessionListingMixin:
             rows = [row for row in rows if self._chain_matches(table, row, query)]
             rows.sort(key=lambda row: (*recency_key(self._effective_last_active(scope, table, row)), row["started_at"], row["session_id"]), reverse=True)
         elif query.order is SessionOrder.STARTED_AT_ASC:
-            rows.sort(key=lambda row: (row["started_at"], row["session_id"]))
+            rows.sort(key=_order_key)
             if query.after is not None:
-                rows = [row for row in rows if (row["started_at"].timestamp(), row["session_id"]) > tuple(query.after)]
+                rows = [row for row in rows if _order_key(row) > tuple(query.after)]
         else:
             rows.sort(key=lambda row: (row["started_at"], row["session_id"]), reverse=True)
         rows = _window(rows, window)
@@ -360,7 +367,10 @@ class SessionListingMixin:
             pins = [row for row in admitted(dataclasses.replace(query, include_archived=True, archived_only=False)) if row["pinned"] and row["session_id"] not in seen]
             rows += sorted(pins, key=lambda row: (row["started_at"], row["session_id"]), reverse=True)
         project = query.project_compression_tips and exclude_children
-        return tuple(self._entry(scope, table, row, project=project, compact=compact_rows, heads=heads) for row in rows)
+        entries = (self._entry(scope, table, row, project=project, compact=compact_rows, heads=heads) for row in rows)
+        if query.order is SessionOrder.STARTED_AT_ASC:
+            return tuple(dataclasses.replace(entry, order_key=_order_key(row)) for entry, row in zip(entries, rows))
+        return tuple(entries)
 
     def search_by_id(
         self,

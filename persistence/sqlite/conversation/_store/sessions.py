@@ -1297,10 +1297,13 @@ def list_recent_sessions_bounded(
 
 
 def _list_row(row: sqlite3.Row) -> dict[str, Any]:
-    """Project a list_sessions_rich row: shape the preview, drop internal ordering columns."""
+    """Project a list_sessions_rich row: shape the preview, drop internal ordering columns. An oldest-first row keeps
+    the stored cells it was sorted on as ``_order_key`` (``SessionListEntry.order_key``)."""
     s = _session_row_dict(row)
     s["preview"] = _shape_preview(s.pop("_preview_raw", ""))
     s.pop("_effective_last_active", None)
+    if "_order_id" in s:
+        s["_order_key"] = (s.pop("_order_started_at"), s.pop("_order_id"))
     return s
 
 
@@ -1488,7 +1491,8 @@ def _started_order_query(select_head, from_sessions, prompt_join, where_clauses,
                     ORDER BY s.started_at ASC, s.id ASC
                     LIMIT ? OFFSET ?
                 )
-                {select_head}{_sql_session_last_active("s")} AS last_active
+                {select_head}{_sql_session_last_active("s")} AS last_active,
+                    s.started_at AS _order_started_at, s.id AS _order_id
                 FROM page
                 JOIN sessions s ON s.id = page.page_id
                 {prompt_join}

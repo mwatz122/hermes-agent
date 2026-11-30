@@ -521,9 +521,9 @@ class SessionQuery:
     local_created_sources: Optional[tuple[str, ...]] = None
     #: Only rows in this workspace (``hermes -c``'s rule): the git repo root equals it, or a row without one has its cwd at or under it.
     workspace_key: Optional[str] = None
-    #: ``STARTED_AT_ASC`` only: rows whose ``(started_at, id)`` sorts after this key. The id is the stored row's, before
-    #: compression projection (a projected root's ``lineage_root_id``), as is ``started_at`` (the projection keeps the root's).
-    after: Optional[tuple[float, SessionId]] = None
+    #: ``STARTED_AT_ASC`` only: rows whose stored ``(started_at, id)`` sorts after this key, a listed entry's ``order_key``
+    #: passed back as it came.
+    after: Optional[tuple[JsonValue, SessionId]] = None
 
     def __post_init__(self) -> None:
         if self.after is not None and self.order is not SessionOrder.STARTED_AT_ASC:
@@ -572,6 +572,10 @@ class SessionListEntry:
     lineage_ids: tuple[SessionId, ...] = ()
     continuation_kind: Optional[str] = None
     compact: bool = False
+    #: ``STARTED_AT_ASC`` listings only: the stored ``(started_at, id)`` cells the listing sorted this row on, exactly as
+    #: stored (not the decoded ``session.started_at``, which degrades an untrusted cell and rounds to microseconds), and
+    #: the stored row's id before compression projection. ``SessionQuery.after`` takes it back to resume past this row.
+    order_key: Optional[tuple[JsonValue, SessionId]] = None
 
     def as_list_row(self) -> dict[str, JsonValue]:
         row = self._head_cells()

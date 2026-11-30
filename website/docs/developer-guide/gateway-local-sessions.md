@@ -212,15 +212,22 @@ listener keeps working.
     call: a conversation with a new message moves to the front, a hidden or archived one leaves. So a
     later page may repeat a row an earlier page listed (key rows by `session_id`), and a walk can miss a
     conversation and still end at `null`. Its `null` is not proof that every conversation was listed.
-  - `order: "oldest"` walks by when each conversation started, oldest first, and its cursor holds the
-    start time and id of the last conversation the page listed instead of a position. Nothing moves
-    that key after creation, so a new message, a hidden, archived or deleted row, or a conversation
-    started (or a local lineage reset) while the walk runs never makes it skip a conversation: every
-    conversation listable for the whole walk is listed, and following `next_cursor` to `null` is the
-    proof of that a client which must see every conversation (a supervisor) may rely on. Rows that
-    become listable mid-walk may or may not appear. `query` is refused with this order. Runtimes that
-    serve it advertise `session-list-stable-walk-v1`; an older runtime refuses `order` with
-    `invalid_params`, so a client never mistakes its walk for a complete one.
+  - `order: "oldest"` walks by when each conversation started, oldest first. Its cursor holds the
+    stored start time and row id behind the last conversation the page listed (for a compressed
+    conversation that is its first segment, for a closed local session its stored row, so not always
+    the listed `id`), exactly as stored, instead of a position. No write moves that key, so a new
+    message, a hidden, archived or deleted row, or a conversation started (or a local lineage reset)
+    while the walk runs never makes it skip a conversation: every conversation listable for the whole
+    walk is listed, and following `next_cursor` to `null` is the proof of that a client which must see
+    every conversation (a supervisor) may rely on. Rows that become listable mid-walk may or may not
+    appear, and a conversation can appear on two pages (a local lineage reset mid-walk lists its new
+    segment too; a closed local session reached from two stored rows): key rows by `session_id`. Two
+    cases it does not cover: a local lineage whose earlier, already-walked segment becomes its listed
+    segment again mid-walk (a reset segment reopened), and a stored start time the store cannot bind
+    back (a damaged cell), which answers `storage_unavailable` when a page would resume on it rather
+    than restarting or skipping. `query` is refused with this order. Runtimes that serve it advertise
+    `session-list-stable-walk-v1`; an older runtime refuses `order` with `invalid_params`, so a client
+    never mistakes its walk for a complete one.
   - The 200 row cap per call stays.
 - `session.transcript({session_id, subagent_id?, cursor?, limit?, order?, inline_images?})` reads a
   conversation without attaching to it (`gateway/session_stored_reads.py`). It is authorized as
