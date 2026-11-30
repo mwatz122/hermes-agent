@@ -49,8 +49,9 @@ class _KeyWalk:
     """``order: "oldest"``: the stored ``(started_at, id)``, oldest first (``SessionOrder.STARTED_AT_ASC``), resumed
     after the key of the last row examined, exactly as stored (``SessionListEntry.order_key``). No write moves that
     key, so activity, hiding, archiving or deleting a row never makes a walk skip another one, and a conversation
-    started (or a local lineage reset) mid-walk sorts after it. A key storage cannot hand back to compare against
-    (a damaged cell) ends the call with ``storage_unavailable`` rather than a walk that restarts or skips."""
+    started (or a local lineage reset) mid-walk sorts after it, as long as the host clock that stamps a new row's
+    start does not step backward. A key storage cannot hand back to compare against (a damaged cell) ends the call
+    with ``storage_unavailable`` rather than a walk that restarts or skips."""
 
     tag, order = 'k1', 'STARTED_AT_ASC'
 
