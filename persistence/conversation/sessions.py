@@ -336,10 +336,13 @@ class TitleSource(Enum):
 
 
 class SessionOrder(Enum):
-    """Listing order: ``started_at`` or the lineage's last activity, newest first."""
+    """Listing order: ``started_at`` or the lineage's last activity, newest first; or ``STARTED_AT_ASC``,
+    ``(started_at, id)`` oldest first. That key never changes after creation, so a walk keyed on it
+    (``SessionQuery.after``) is not shifted by activity, hiding, archiving or deletion."""
 
     STARTED_AT = "started_at"
     LAST_ACTIVE = "last_active"
+    STARTED_AT_ASC = "started_at_asc"
 
 
 class SessionLifecycleStatus(Enum):
@@ -518,6 +521,13 @@ class SessionQuery:
     local_created_sources: Optional[tuple[str, ...]] = None
     #: Only rows in this workspace (``hermes -c``'s rule): the git repo root equals it, or a row without one has its cwd at or under it.
     workspace_key: Optional[str] = None
+    #: ``STARTED_AT_ASC`` only: rows whose ``(started_at, id)`` sorts after this key. The id is the stored row's, before
+    #: compression projection (a projected root's ``lineage_root_id``), as is ``started_at`` (the projection keeps the root's).
+    after: Optional[tuple[float, SessionId]] = None
+
+    def __post_init__(self) -> None:
+        if self.after is not None and self.order is not SessionOrder.STARTED_AT_ASC:
+            raise ValueError(f"SessionQuery.after pages STARTED_AT_ASC only, not {self.order}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1198,7 +1208,7 @@ class SessionRepository(Protocol):
         *,
         compact_rows: bool = False,
     ) -> tuple[SessionListEntry, ...]:
-        """One window of the listing, ordered by ``started_at`` or by the chain's last activity, then the missed pins (archived pins included), then each compression root projected to its tip. Earlier segments of a local reset lineage are left out."""
+        """One window of the listing, ordered by ``started_at`` or by the chain's last activity (``query.order``), from after ``query.after`` when set, then the missed pins (archived pins included), then each compression root projected to its tip. Earlier segments of a local reset lineage are left out."""
         ...
 
     def search_sessions(

@@ -1312,14 +1312,16 @@ def list_sessions_rich(
     id_query: str | None = None, search_query: str | None = None, compact_rows: bool = False,
     include_pinned: bool = False, session_key: str | None = None, include_hidden: bool = False,
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
-    workspace_key: str | None = None,
+    workspace_key: str | None = None, oldest_first: bool = False, after: tuple[float, str] | None = None,
 ) -> list[dict[str, Any]]:
     """List sessions with preview and ``last_active`` in one query. ``order_by_last_active`` sorts
     by the chain TIP via a recursive CTE (the only path honouring ``id_query`` / ``search_query``);
     ``include_pinned`` back-fills pins the page missed, still obeying the other
     filters except archived: a pin is an explicit keep, so a pinned row stamped
     archived must still return. ``local_created_sources`` restricts ``source='local'``
-    rows to those surfaces before LIMIT/OFFSET. ``workspace_key``: the ``hermes -c`` folder rule."""
+    rows to those surfaces before LIMIT/OFFSET. ``workspace_key``: the ``hermes -c`` folder rule.
+    ``oldest_first``: ``(started_at, id)`` ascending; ``after`` then keeps the rows past that key
+    (``SessionQuery.after``), in SQL before LIMIT/OFFSET."""
     holder.flush_for_read()  # rows carry token/cost totals
     where_clauses, params = _session_filter_where(
         exclude_children=not include_children, source=source, sources=sources, session_key=session_key,
@@ -1414,14 +1416,8 @@ def list_sessions_rich(
             """
         params = params + params + id_params + [limit, offset]  # WHERE binds twice (seed + outer)
     else:
-        query = f"""
-                {select_head}{_sql_session_last_active("s")} AS last_active
-                {from_sessions}
-                {where_sql}
-                ORDER BY s.started_at DESC
-                LIMIT ? OFFSET ?
-            """
-        params.extend([limit, offset])
+        query, params = _started_order_query(select_head, from_sessions, prompt_join, where_clauses, params,
+                                             oldest_first=oldest_first, after=after, limit=limit, offset=offset)
     sessions = [_list_row(row) for row in holder._read_all(query, params)]
     # Pinned back-fill runs BEFORE compression projection so a back-filled root
     # projects to its tip like any other row. Do not inherit the archived
@@ -1463,6 +1459,42 @@ def list_sessions_rich(
     for s in sessions:
         s["unread"] = session_unread(s)
     return sessions
+
+
+def _started_order_query(select_head, from_sessions, prompt_join, where_clauses, params, *, oldest_first, after,
+                         limit, offset):
+    """The ``started_at`` listing's SQL and binds. Newest first reads the page straight off the table. Oldest first
+    (``SessionOrder.STARTED_AT_ASC``) ranks and cuts the page on ids alone, past ``after`` when given, and only then
+    projects it: a keyset walk runs this once per page, so projecting every remaining row (the preview subquery over
+    message content) before LIMIT would cost the whole tail of the table on every page."""
+    if not oldest_first:
+        query = f"""
+                {select_head}{_sql_session_last_active("s")} AS last_active
+                {from_sessions}
+                {_where_sql(where_clauses)}
+                ORDER BY s.started_at DESC
+                LIMIT ? OFFSET ?
+            """
+        return query, [*params, limit, offset]
+    clauses, binds = list(where_clauses), list(params)
+    if after is not None:
+        # (started_at, id) > key, spelled so the started_at index can seek to the key instead of scanning up to it.
+        clauses.append("s.started_at >= ? AND (s.started_at > ? OR s.id > ?)")
+        binds += [after[0], after[0], after[1]]
+    query = f"""
+                WITH page AS (
+                    SELECT s.id AS page_id FROM sessions s
+                    {_where_sql(clauses)}
+                    ORDER BY s.started_at ASC, s.id ASC
+                    LIMIT ? OFFSET ?
+                )
+                {select_head}{_sql_session_last_active("s")} AS last_active
+                FROM page
+                JOIN sessions s ON s.id = page.page_id
+                {prompt_join}
+                ORDER BY s.started_at ASC, s.id ASC
+            """
+    return query, [*binds, limit, offset]
 
 
 def session_lifecycle_statuses(holder: StoreHolder, session_ids: list[str]) -> dict[str, str]:
