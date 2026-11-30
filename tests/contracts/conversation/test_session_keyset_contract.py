@@ -65,6 +65,19 @@ def test_a_walk_resumes_on_the_stored_cell_however_it_decodes(backend, scope_a):
     assert _walk_one_at_a_time(store) == ["u-a", "u-c", "u-d", "u-b"]
 
 
+def test_a_walk_orders_mixed_stored_cells_as_sqlite_compares_them(backend, scope_a):
+    # CONTRACT: numbers (an infinite one included) sort before a damaged text cell, and the walk resumes past each.
+    store = backend.open(scope_a)
+    for sid in ("m-a", "m-b", "m-c", "m-d"):
+        store.sessions.create(NewSession(session_id=SessionId(sid), source="cli"))
+    rows = backend.scope_store(scope_a)["sessions"]
+    rows["m-a"]["started_at"] = T0 + 1
+    rows["m-b"]["started_at"] = "damaged"
+    rows["m-c"]["started_at"] = float("inf")
+    rows["m-d"]["started_at"] = T0
+    assert _walk_one_at_a_time(store) == ["m-d", "m-a", "m-c", "m-b"]
+
+
 def test_a_keyset_walk_is_not_shifted_by_rows_leaving_behind_it(backend, scope_a):
     # CONTRACT: hiding, archiving or deleting rows the walk already passed never makes it skip one it has not.
     store = backend.open(scope_a)
@@ -98,3 +111,9 @@ def test_after_pages_the_oldest_first_order_only():
     for order in (SessionOrder.STARTED_AT, SessionOrder.LAST_ACTIVE):
         with pytest.raises(ValueError):
             SessionQuery(order=order, after=(1.0, SessionId("x")))
+
+
+def test_pins_are_refused_with_the_oldest_first_order():
+    # CONTRACT: pins are appended after a page, out of key order and without an order_key, so a walk would skip.
+    with pytest.raises(ValueError):
+        SessionQuery(order=SessionOrder.STARTED_AT_ASC, include_pinned=True)

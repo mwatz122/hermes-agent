@@ -638,7 +638,7 @@ class AuthorityConnection:
         if params.get('scope') == 'stored':
             return await asyncio.to_thread(stored_picker_sessions, self.authority, self.actor,
                 limit=limit, include_hidden=params.get('include_hidden', False), workspace=workspace, picker=picker,
-                query=params.get('query'), cursor=params.get('cursor'), order=params.get('order') or 'recent')
+                query=params.get('query'), cursor=params.get('cursor'), order=params.get('order', 'recent'))
         if 'title' in params:
             # Title-as-identity lookup (the Bots roster's forever-chat registry): the same
             # resolver `session.resume title=` uses, so a hidden canonical chat answers here
