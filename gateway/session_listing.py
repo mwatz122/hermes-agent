@@ -74,7 +74,7 @@ class _KeyWalk:
 
     def _resumable(self):
         """The key the next read resumes after (None: the walk's start). A key it cannot bind back (missing, a
-        non-finite or out-of-range cell) is refused only when a read or a cursor would resume on it."""
+        NaN or out-of-range cell) is refused only when a read or a cursor would resume on it."""
         if self.key is None:
             return None
         if not self.valid(list(self.key)):
@@ -83,9 +83,10 @@ class _KeyWalk:
 
 
 def _storable(value):
-    """Whether *value* binds as the SQLite cell it came from: a finite float, a 64-bit integer, or UTF-8 text."""
+    """Whether *value* binds as the SQLite cell it came from: a float other than NaN (SQLite stores NaN as NULL, while
+    it orders an infinite cell like any other real), a 64-bit integer, or UTF-8 text."""
     if type(value) is float:
-        return math.isfinite(value)
+        return not math.isnan(value)
     if type(value) is int:
         return -2**63 <= value < 2**63
     if type(value) is str:
@@ -104,6 +105,8 @@ def check_page_params(params):
     """``query``, ``cursor`` and ``order`` filter and page the stored listing only; anything else is
     ``invalid_params``. ``query`` matches in the ``recent`` order only."""
     query, cursor, order = params.get('query'), params.get('cursor'), params.get('order')
+    if 'order' in params and order is None:
+        raise AuthorityRefusal('invalid_params', field='order')  # the contract types it a string, never null
     given = [name for name, value in (('query', query), ('cursor', cursor), ('order', order)) if value is not None]
     if not given:
         return
@@ -130,9 +133,14 @@ def _binding_digest(binding):
 
 
 def _encode_cursor(walk, binding):
-    """*walk*: where the next page resumes; *binding*: the filters it pages."""
+    """*walk*: where the next page resumes; *binding*: the filters it pages. A key too long for a cursor
+    ``_decode_cursor`` would take back (a very long stored id or text cell) is ``storage_unavailable``: never a cursor
+    this method would refuse."""
     held = [walk.tag, *walk.held(), _binding_digest(binding)]
-    return base64.urlsafe_b64encode(json.dumps(held).encode()).decode().rstrip('=')
+    cursor = base64.urlsafe_b64encode(json.dumps(held).encode()).decode().rstrip('=')
+    if len(cursor) > _CURSOR_MAX_CHARS:
+        raise AuthorityRefusal('storage_unavailable')
+    return cursor
 
 
 def _decode_cursor(cursor, binding, walk_type):
@@ -252,6 +260,10 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
     binding = _binding(workspace, query, include_hidden, order)
     walk = _decode_cursor(cursor, binding, _WALKS[order]) if cursor is not None else _WALKS[order]()
     if not _native_reader(authority, actor):
+        if order == 'oldest':
+            # A null cursor from this walk is a coverage claim; a reader offered no stored rows gets a refusal, not
+            # an empty walk that looks complete.
+            raise AuthorityRefusal('permission_denied')
         return {'sessions': [], 'scope': 'stored', 'next_cursor': None}
     from persistence.conversation.sessions import SessionOrder, SessionQuery
     store = authority_persistence(authority)

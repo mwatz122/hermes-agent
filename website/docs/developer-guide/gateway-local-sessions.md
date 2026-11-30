@@ -224,10 +224,14 @@ listener keeps working.
     segment too; a closed local session reached from two stored rows): key rows by `session_id`. Two
     cases it does not cover: a local lineage whose earlier, already-walked segment becomes its listed
     segment again mid-walk (a reset segment reopened), and a stored start time the store cannot bind
-    back (a damaged cell), which answers `storage_unavailable` when a page would resume on it rather
-    than restarting or skipping. `query` is refused with this order. Runtimes that serve it advertise
-    `session-list-stable-walk-v1`; an older runtime refuses `order` with `invalid_params`, so a client
-    never mistakes its walk for a complete one.
+    back, or a key too long for a cursor (a damaged cell, a very long id), which answers
+    `storage_unavailable` when a page would resume on it rather than restarting or skipping. `query`
+    is refused with this order, and so is a reader the stored scope offers no rows to (not the native
+    transport that may resume them): `permission_denied`, never an empty walk that ends at `null`.
+    Runtimes that serve it advertise `session-list-stable-walk-v1`, and a client gates on that
+    capability: an older gateway refuses `order` with `invalid_params`, and the standalone TUI
+    gateway's `session.list` ignores it and returns no `next_cursor` at all. A missing `next_cursor`
+    is never a `null` one.
   - The 200 row cap per call stays.
 - `session.transcript({session_id, subagent_id?, cursor?, limit?, order?, inline_images?})` reads a
   conversation without attaching to it (`gateway/session_stored_reads.py`). It is authorized as

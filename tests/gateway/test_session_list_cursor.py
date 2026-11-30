@@ -264,7 +264,8 @@ async def test_order_refusals(tmp_path, monkeypatch):
             {'scope': 'stored', 'order': 'oldest', 'cursor': _forged(oldest, f1=None)},
             {'scope': 'stored', 'order': 'oldest', 'cursor': _forged(oldest, f1=True)},
             {'scope': 'stored', 'order': 'oldest', 'cursor': _forged(oldest, f1=[1.0])},
-            {'scope': 'stored', 'order': 'oldest', 'cursor': _forged(oldest, f1=float('inf'))},
+            {'scope': 'stored', 'order': None},
+            {'scope': 'stored', 'order': 'oldest', 'cursor': _forged(oldest, f1=float('nan'))},
             {'scope': 'stored', 'order': 'oldest', 'cursor': _forged(oldest, f1=10**400)},
             {'scope': 'stored', 'order': 'oldest', 'cursor': _forged(oldest, f1=2**64)},
             {'scope': 'stored', 'order': 'oldest', 'cursor': _forged(oldest, f2='')},
@@ -274,3 +275,37 @@ async def test_order_refusals(tmp_path, monkeypatch):
         for params in refused:
             reply = await listing(**params)
             assert reply['error']['data']['reason'] == 'invalid_params', (params, reply)
+        # An infinite cell is a key SQLite binds and orders: nothing of this store sorts after it.
+        past = await listing(scope='stored', order='oldest', cursor=_forged(oldest, f1=float('inf')))
+        assert past['result'] == {'sessions': [], 'scope': 'stored', 'next_cursor': None}
+
+
+@pytest.mark.asyncio
+async def test_the_oldest_walk_refuses_a_reader_it_offers_no_rows(tmp_path, monkeypatch):
+    # A null cursor from the oldest walk claims coverage, so a reader the stored scope offers nothing gets a refusal,
+    # never an empty walk that looks complete; the picker's recent order keeps its empty page.
+    from gateway.session_controls import AuthorityConnection
+    async with _stored(tmp_path, monkeypatch, [(f's{n}', None, True) for n in range(3)]) as listing:
+        oldest = (await listing(scope='stored', order='oldest', limit=1))['result']['next_cursor']
+        remote = AuthorityConnection(listing.native.authority, object(), {'provider': 'remote', 'user_id': 'remote',
+            'profile_id': str(tmp_path), 'instance_id': 'owner'}, operator=True)
+        try:
+            async def as_remote(**params):
+                return await remote.dispatch({'id': 1, 'method': 'session.list', 'params': params})
+            for params in ({}, {'cursor': oldest}):
+                reply = await as_remote(scope='stored', order='oldest', **params)
+                assert reply['error']['data']['reason'] == 'permission_denied', (params, reply)
+            assert (await as_remote(scope='stored'))['result'] == {'sessions': [], 'scope': 'stored', 'next_cursor': None}
+        finally:
+            await remote.close()
+
+
+@pytest.mark.asyncio
+async def test_the_oldest_walk_never_issues_a_cursor_it_would_refuse(tmp_path, monkeypatch):
+    # A page ending on a key too long for a cursor answers storage_unavailable instead of a cursor decode refuses.
+    long_id = 's1' + 'x' * 900
+    async with _stored(tmp_path, monkeypatch, [('s0', None, True), (long_id, None, True), ('s2', None, True)]) as listing:
+        first = (await listing(scope='stored', order='oldest', limit=1))['result']
+        assert [row['id'] for row in first['sessions']] == ['s0']
+        reply = await listing(scope='stored', order='oldest', limit=1, cursor=first['next_cursor'])
+        assert reply['error']['data']['reason'] == 'storage_unavailable', reply
