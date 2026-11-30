@@ -221,17 +221,19 @@ listener keeps working.
     walk is listed, and following `next_cursor` to `null` is the proof of that a client which must see
     every conversation (a supervisor) may rely on. Rows that become listable mid-walk may or may not
     appear, and a conversation can appear on two pages (a local lineage reset mid-walk lists its new
-    segment too; a closed local session reached from two stored rows): key rows by `session_id`. Two
-    cases it does not cover: a local lineage whose earlier, already-walked segment becomes its listed
-    segment again mid-walk (a reset segment reopened), and a stored start time the store cannot bind
+    segment too; a closed local session reached from two stored rows): key rows by `session_id`. What
+    it does not cover: a local lineage whose earlier, already-walked segment becomes its listed
+    segment again mid-walk (a reset segment reopened); a local lineage reset after the host clock
+    stepped backward, whose new segment can start before the cursor (its key comes from the clock);
+    and a stored start time the store cannot bind
     back, or a key too long for a cursor (a damaged cell, a very long id), which answers
     `storage_unavailable` when a page would resume on it rather than restarting or skipping. `query`
     is refused with this order, and so is a reader the stored scope offers no rows to (not the native
     transport that may resume them): `permission_denied`, never an empty walk that ends at `null`.
     Runtimes that serve it advertise `session-list-stable-walk-v1`, and a client gates on that
     capability: an older gateway refuses `order` with `invalid_params`, and the standalone TUI
-    gateway's `session.list` ignores it and returns no `next_cursor` at all. A missing `next_cursor`
-    is never a `null` one.
+    gateway's `session.list` refuses it (and `scope` and `cursor`) as out-of-sync params (`4000`)
+    and never returns a `next_cursor`. A missing `next_cursor` is never a `null` one.
   - The 200 row cap per call stays.
 - `session.transcript({session_id, subagent_id?, cursor?, limit?, order?, inline_images?})` reads a
   conversation without attaching to it (`gateway/session_stored_reads.py`). It is authorized as

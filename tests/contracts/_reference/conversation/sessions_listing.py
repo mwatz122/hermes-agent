@@ -153,12 +153,13 @@ def _order_key(row: Mapping[str, Any]) -> tuple[Any, str]:
 
 
 def _sqlite_rank(key: tuple[Any, str]) -> tuple[int, Any, str]:
-    """*key* ordered as SQLite compares cells: NULL, then numbers, then text, then blobs (a mixed column never
-    compares a number with text)."""
+    """*key* ordered as SQLite compares cells: NULL, then numbers (a bool binds as an integer), then text, then
+    blobs (a mixed column never compares a number with text). A numeric-looking text cell stays text here, where
+    SQLite's REAL affinity would store a number; the gateway never binds one."""
     started, session_id = key
     if started is None:
         rank = 0
-    elif isinstance(started, (int, float)) and not isinstance(started, bool):
+    elif isinstance(started, (int, float)):
         rank = 1
     elif isinstance(started, str):
         rank = 2
