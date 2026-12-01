@@ -5,6 +5,7 @@ and ``process.kill`` stop only processes ``process.list`` projects for the sessi
 reconciles only the requesting profile's MCP servers; ``file.attach`` stages for one owned session.
 """
 import asyncio
+import contextlib
 from functools import partial
 from pathlib import Path
 import sys
@@ -25,7 +26,7 @@ def handlers(connection):
     return {**{name: partial(read, connection, kind=kind) for name, kind in {
         'session.control.read': 'control', 'process.list': 'processes',
         'subagent.list': 'subagents', 'subagent.tail': 'tail',
-    }.items()}, 'approval.pending': partial(approvals, connection),
+    }.items()}, 'session.inspect': partial(inspect_session, connection), 'approval.pending': partial(approvals, connection),
         'approval.received': partial(approvals, connection, ack=True),
         'process.stop': partial(stop_processes, connection),
         'process.kill': partial(kill_process, connection), 'reload.mcp': partial(reload_mcp, connection),
@@ -33,6 +34,73 @@ def handlers(connection):
         'skills.reload': partial(reload_skills, connection),
         **{name: partial(subagent_control, connection, steer=name == 'subagent.steer')
            for name in ('subagent.steer', 'subagent.interrupt')}}
+
+
+async def inspect_session(connection, ref, params):
+    """Inspect a receipt-backed local identity without restoring its route or input ownership."""
+    from gateway.session_authorities import require_serving
+    authority, actor = connection.authority, connection.actor
+    if (set(params) - {'session_id', 'profile'} or not isinstance(ref.session_id, str) or not ref.session_id
+            or (params.get('profile') is not None and not isinstance(params['profile'], str))):
+        raise AuthorityRefusal('invalid_params')
+    require_serving(authority)
+    if actor.profile_id != authority.profile_id or ref.profile_id != authority.profile_id:
+        raise AuthorityRefusal('profile_mismatch')
+    if 'session:read' not in actor.capabilities:
+        raise AuthorityRefusal('permission_denied')
+    live, epoch = authority.sessions.get(ref.session_id), authority.epoch
+    result = await asyncio.to_thread(_inspect_local, authority, actor, ref, live, epoch)
+    # Retirement/replacement can run while the worker reads: a prior live generation never
+    # lends its identity to a replacement. A cold read never publishes or pins a LiveSession.
+    require_serving(authority)
+    if authority.epoch != epoch or authority.sessions.get(ref.session_id) is not live:
+        raise AuthorityRefusal('stale_generation')
+    return result
+
+
+def _inspect_local(authority, actor, ref, live, epoch):
+    from gateway.session_persistence import authority_persistence
+    store = authority_persistence(authority)
+    lock = live.event_stream.lock if live is not None else contextlib.nullcontext()
+    with lock, store.messages.read_snapshot() as consistent:
+        if store.runtime.current_epoch() != epoch:
+            raise AuthorityRefusal('stale_epoch')
+        root = store.sessions.get(ref.session_id)
+        if root is None:
+            raise AuthorityRefusal('not_found')
+        receipt, target = _inspection_receipt(authority, actor, ref, live)
+        # Controls follow the read-only validated compression projection, never the stored
+        # receipt's stale tip and never another conversation now using its old route.
+        control = control_snapshot_for_target(store, target.session_id)
+        if not consistent():
+            raise AuthorityRefusal('storage_unavailable')
+        return {'session_id': ref.session_id, 'profile_id': authority.profile_id,
+                'instance_id': authority.instance_id, 'authority_epoch': epoch,
+                'revision': root.runtime_revision, 'execution_generation': root.runtime_generation,
+                'resolved_id': target.session_id, 'lineage': receipt['lineage'],
+                'source': target.source, 'archived': target.archived, 'hidden': target.hidden,
+                'ended_at': target.ended_at, 'in_memory': live is not None, 'control': control}
+
+
+def _inspection_receipt(authority, actor, ref, live):
+    from gateway.owner_identity import same_owner
+    from gateway.session_local_recovery import restorable_receipt
+    from gateway.session_persistence import authority_persistence
+    try:
+        receipt, entry = restorable_receipt(authority, ref.session_id)
+        if not same_owner(receipt['principal_id'], actor.subject) and 'session:operator' not in actor.capabilities:
+            raise AuthorityRefusal('permission_denied')
+        if live is not None and (live.source is None or live.route != receipt['route']
+                                 or live.source.to_dict() != entry.origin.to_dict()):
+            raise AuthorityRefusal('stale_generation')
+        target = authority_persistence(authority).sessions.get(entry.session_id)
+        if target is None:
+            raise AuthorityRefusal('not_found')
+        return receipt, target
+    except AuthorityRefusal:
+        raise
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise AuthorityRefusal('storage_unavailable') from exc
 
 
 async def subagent_control(connection, ref, params, *, steer):
@@ -509,6 +577,13 @@ def physical_target(authority, ref):
 
 
 def control_snapshot(authority, ref):
+    from gateway.session_persistence import authority_persistence
+    store = authority_persistence(authority)
+    return control_snapshot_for_target(store, store.lineage.tip(physical_target(authority, ref)))
+
+
+def control_snapshot_for_target(store, target):
+    """The persisted controls of an already authorized physical segment; no manager loads."""
     from hermes_cli.goals import GoalState
     from hermes_cli.loops import LoopState
     from hermes_cli.heartbeat import HeartbeatState
@@ -518,10 +593,6 @@ def control_snapshot(authority, ref):
         _safe_goal_snapshot, _safe_loop_snapshot, _safe_heartbeat_snapshot,
         _snapshot_revision, _snapshot_updated_at,
     )
-    from gateway.session_persistence import authority_persistence
-    store = authority_persistence(authority)
-    # Compression carries goal/loop/heartbeat to the continuation: read the current segment.
-    target = store.lineage.tip(physical_target(authority, ref))
     states = []
     for kind, cls in [('goal', GoalState), ('loop', LoopState), ('heartbeat', HeartbeatState)]:
         raw = store.state_meta.get(kind + ':' + target)
