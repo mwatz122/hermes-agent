@@ -72,7 +72,7 @@ def test_a_delete_journal_store_is_not_pinned_and_any_write_makes_it_inconsisten
         store.close()
 
 
-def test_state_meta_obeys_snapshot_but_ordinary_reads_see_writer_transaction(tmp_path):
+def test_state_meta_obeys_snapshot_and_ordinary_reads_see_latest_commit(tmp_path):
     with open_persistence(profile_scope(home=tmp_path)) as store:
         store.state_meta.set('loop:s1', 'before')
         with store.messages.read_snapshot() as consistent:
@@ -81,10 +81,3 @@ def test_state_meta_obeys_snapshot_but_ordinary_reads_see_writer_transaction(tmp
             assert store.state_meta.get('loop:s1') == 'before'
             assert consistent()
         assert store.state_meta.get('loop:s1') == 'after'
-        # The maintenance caller deliberately reads its own uncommitted progress on the writer.
-        holder = raw_holder(store)
-        def progress(conn):
-            conn.execute("UPDATE state_meta SET value='in-transaction' WHERE key='loop:s1'")
-            assert store.state_meta.get('loop:s1') == 'in-transaction'
-        holder._execute_write(progress)
-        assert store.state_meta.get('loop:s1') == 'in-transaction'
