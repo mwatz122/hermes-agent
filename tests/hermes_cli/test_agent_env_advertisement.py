@@ -55,6 +55,7 @@ class TestWrapCommandAdvertisesHarness:
         env._cwd_marker = "__HERMES_CWD_testsession0__"
         env._snapshot_path = "/tmp/hermes-snap-testsession0.sh"
         env._snapshot_passthrough_names = set()
+        env.env = {}
         return env._wrap_command(command, "/tmp")
 
 

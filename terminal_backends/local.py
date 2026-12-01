@@ -1,6 +1,7 @@
 """Local execution environment — spawn-per-call with session snapshot."""
 
 import contextlib
+import fnmatch
 import logging
 import ntpath
 import os
@@ -37,6 +38,7 @@ from terminal_backends.local_env_policy import (
 from terminal_backends.local_pythonpath import (
     _build_hermes_repo_root_aliases, _strip_hermes_owned_pythonpath_and_runtime_markers)
 from terminal_backends.environment_session_env import (
+    _SECRET_SHAPED_NAME_GLOBS, _URL_SHAPED_NAME_GLOBS,
     _secret_fd_token, _secret_gen_token, _secret_restore_token, _secret_src_token)
 from terminal_backends.local_secret_handoff import SecretHandoff, profile_secret_names
 from hermes_cli._startup_fast import project_root_str
@@ -1305,6 +1307,27 @@ def stop_foreground_scopes() -> None:
     systemd_scope._stop_systemd_unit(f"{_FOREGROUND_SCOPE_PREFIX}-{os.getpid()}-*.scope", no_block=True)
 
 
+_USERINFO_URL_RE = re.compile(r"://.*:.*@", re.S)
+
+
+def _secret_env_names(env: Mapping[str, str], declared: tuple[str, ...] = ()) -> set[str]:
+    """Names in *env* the snapshot dump treats as secrets (``_secret_handoff_snippet``): a
+    credential-shaped name in any case, a profile-declared secret name, or a URL-shaped name whose
+    value embeds ``user:pass@``. Only valid shell names: the wrapper interpolates them."""
+    declared_folded = {name.upper() for name in declared}
+    names = set()
+    for name, value in env.items():
+        if not _SHELL_ENV_NAME_RE.fullmatch(name):
+            continue
+        folded = name.upper()
+        if (folded in declared_folded
+                or any(fnmatch.fnmatchcase(folded, glob) for glob in _SECRET_SHAPED_NAME_GLOBS)
+                or (any(fnmatch.fnmatchcase(folded, glob) for glob in _URL_SHAPED_NAME_GLOBS)
+                    and _USERINFO_URL_RE.search(value))):
+            names.add(name)
+    return names
+
+
 class LocalEnvironment(BaseEnvironment):
     """Run commands directly on the host: every execute() spawns a fresh bash;
     the session snapshot preserves exported env vars across calls (unless
@@ -1331,8 +1354,17 @@ class LocalEnvironment(BaseEnvironment):
 
     def _snapshot_excluded_passthrough_names(self) -> tuple[str, ...]:
         """Plus the plugins' session env names: each command gets its own session's values. Plus the
-        config-declared key holders: a key the snapshot captured before its declaration stays out."""
+        config-declared key holders: a key the snapshot captured before its declaration stays out.
+
+        Plus, on Windows, every secret the command's own env carries (inherited by Hermes or set
+        through ``terminal.env``). Windows has no secret channel (``_secret_dump_args``), so the dump
+        would write it to the file on disk; as a passthrough name the dump unsets it first and the
+        wrapper restores it from the command's env after sourcing, so every command still sees it.
+        Added to the base's monotonic set: a name once seen stays out of the file."""
         from hermes_cli.plugins_session_env import session_env_names
+        if _IS_WINDOWS:
+            self._snapshot_passthrough_names.update(
+                _secret_env_names(_make_run_env(self.env), profile_secret_names()))
         declared = (n for n in _home_declared_key_env() if _SHELL_ENV_NAME_RE.fullmatch(n))
         return tuple(sorted({*super()._snapshot_excluded_passthrough_names(), *session_env_names(), *declared}))
 
@@ -1345,7 +1377,9 @@ class LocalEnvironment(BaseEnvironment):
         """Secret exports leave the snapshot file through a pipe ``_run_bash`` hands the shell and
         reach the next command as process env (``local_secret_handoff``, #62336). The script names
         the pipe by a per-session token; ``_run_bash`` swaps in the fd number it opened. Windows has
-        no ``pass_fds``, so Git Bash keeps the on-disk snapshot as it was."""
+        no ``pass_fds``: there the secrets the command's env carries stay off disk as passthrough
+        names (``_snapshot_excluded_passthrough_names``), and only a secret a command exports
+        itself is still written to the file."""
         if _IS_WINDOWS or getattr(self, "_secret_handoff", None) is None:
             return {}
         names = (*profile_secret_names(), *self._secret_handoff.names())
