@@ -42,23 +42,15 @@ def _no_writes(monkeypatch, db):
 @pytest.mark.asyncio
 async def test_cold_inspection_projects_unadopted_lineage_controls_and_visibility(owner, monkeypatch):
     from hermes_cli.loops import LoopState
-    from persistence.conversation.lineage import CompressionChild
-    from persistence.conversation.messages import NewMessage
     from gateway.config import Platform
+    from tests.gateway.test_local_receipt_untracked_compression import _compact_like_0_22_2
     store, runner, authority, connection, ref = owner
     db = authority.persistence
     receipt = db.bindings.receipt(ref.session_id)
     old_json = db.state_meta.get(policy_key(ref.session_id))
-    assert db.coordination.try_acquire_compression_lock(session_id=ref.session_id, holder='fixture')
-    try:
-        db.lineage.publish_compression_child(ref.session_id,
-            CompressionChild(session_id='tip', source='gui'), [NewMessage.from_live(
-                {'role': 'user', 'content': 'synthetic compression'})], compression_lock_holder='fixture')
-    finally:
-        db.coordination.release_compression_lock(session_id=ref.session_id, holder='fixture')
-    # Model a receipt-unaware older writer: the compression rows exist but its private receipt
-    # still names the old tip. This is exactly what dispatcher adoption would otherwise commit.
-    db.state_meta.set(policy_key(ref.session_id), old_json)
+    # Use the existing real-store older-writer fixture: it creates compression rows while
+    # preserving both the private receipt and the routing entry at the old target.
+    _compact_like_0_22_2(db, ref.session_id, 'tip')
     assert db.bindings.compression_adoptable(receipt)
     db.sessions.set_archived('tip', True)
     db.sessions.set_hidden('tip', True)
