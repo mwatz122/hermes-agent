@@ -1307,7 +1307,7 @@ def stop_foreground_scopes() -> None:
     systemd_scope._stop_systemd_unit(f"{_FOREGROUND_SCOPE_PREFIX}-{os.getpid()}-*.scope", no_block=True)
 
 
-_USERINFO_URL_RE = re.compile(r"://.*:.*@", re.S)
+_USERINFO_URL_RE = re.compile(r"://.*:.*@", re.DOTALL)
 
 
 def _secret_env_names(env: Mapping[str, str], declared: tuple[str, ...] = ()) -> set[str]:
