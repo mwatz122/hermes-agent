@@ -110,7 +110,7 @@ async def probe(mode):
                         _register_child(child, ancestor, name + '-goal', owner_session_id=None,
                                         owner_transport=None, owner_session_record=None)
                         children.append(child)
-                    command = (shlex.quote(sys.executable) + ' -c ' + shlex.quote(
+                    command = (shlex.quote(Path(sys.executable).as_posix()) + ' -c ' + shlex.quote(
                         "import pathlib,time;print('PROCESS_OWNED',flush=True);p=pathlib.Path(" + repr(str(gate)) + ");\nwhile not p.exists(): time.sleep(.02)"))
                     for task, route in [(sid, live.route), ('foreign', live.route), (sid, 'wrong-route')]:
                         processes.append(process_registry.spawn_local(command, cwd=str(home), task_id=task,
@@ -173,7 +173,7 @@ async def probe(mode):
                     gate.touch()
                     for proc in processes:
                         await asyncio.to_thread(proc._completion_event.wait, 10)
-                        assert proc.exited and proc.exit_code == 0
+                        assert proc.exited and proc.exit_code == 0, (proc.exit_code, proc.output_buffer[-2000:])
                     for child in children:
                         _unregister_subagent(child._subagent_id, agent=child)
             (home / 'receipt.json').write_text(json.dumps({'mode': mode, 'authenticated_ws': True,
