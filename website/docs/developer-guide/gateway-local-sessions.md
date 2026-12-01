@@ -87,6 +87,27 @@ admission, not inference completion. Closing every viewer leaves the execution a
 pending approval alive. A new viewer can resume the same identity and answer through
 `approval.respond({session_id, execution_generation, prompt_id, choice})`.
 
+## Inspect without restoring
+
+An owner advertising `session-inspect-v1` in `runtime.describe.capabilities` supports
+`session.inspect({session_id})`, with the same optional profile selector as other canonical reads.
+It returns one store read generation of an exact canonical local receipt: `session_id`, `profile_id`,
+`instance_id`, `authority_epoch`, logical `revision` and `execution_generation`, current physical
+`resolved_id` and receipt `lineage`, physical `source`, `archived`, `hidden`, `ended_at`, `in_memory`,
+and the existing sanitized goal/loop/heartbeat `control` snapshot. Archive and hidden flags are
+facts about that segment, not an assertion that any particular listing includes it.
+
+This read requires `session:read` and the receipt owner or a verified operator of the same profile.
+It validates the receipt's policy, origin, route and lineage as restoration would, including a
+read-only projection of compression catch-up, but performs no adoption, route publication, viewer
+attachment, retirement-timer refresh or input admission. It loads no agent or control manager.
+A missing row is `not_found`; an invalid receipt, inconsistent store snapshot or unavailable store
+refuses. A replaced live session or epoch refuses as stale. Nonlocal or unbound legacy history is
+outside this projection and refuses rather than being adopted. Existing resume and control RPCs keep
+their own semantics and authorization; this observation is never a grant to act on the session.
+An older runtime lacks this method: clients must retain that refusal instead of substituting
+`session.info` or `session.resume`, which can restore ownership and perform compression adoption.
+
 ## Deliberate behavior change: shared operator access
 
 Verified operators of the same gateway profile may attach to canonical local sessions
