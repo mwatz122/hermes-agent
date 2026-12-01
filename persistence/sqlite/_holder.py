@@ -1261,6 +1261,31 @@ class StoreHolder:
             raise DeletedWalGenerationError(_DELETED_WAL_GENERATION_MSG)
         self._halt_if_db_generation_changed()
 
+    def _check_committed_identity_generation(self) -> None:
+        """Probe the file without the writer mutex; settle an observed refusal under that mutex.
+
+        Never probe live WAL sidecars without the mutex: a clean close temporarily unlinks them.
+        Healthy identity reads must remain independent of the accounting writer.
+        """
+        replaced = self._db_file_was_replaced()
+        if (replaced or self._db_replaced or self._db_wal_generation_lost or self._db_corrupt
+                or storage_state(self.db_path) == STORAGE_CORRUPT):
+            with self._lock:
+                self._raise_if_db_corrupt(storage=True)
+                if replaced and not self._db_replaced:
+                    self._db_replaced = True  # retain the observed mismatch even if the path changes again
+                    self._halt_if_db_generation_changed()  # synchronized quarantine and close protection
+                self._raise_if_db_replaced()
+
+    @contextmanager
+    def committed_identity_read(self) -> Iterator[None]:
+        """Fence a committed identity projection against replacement before and during its reads."""
+        self._check_committed_identity_generation()
+        try:
+            yield
+        finally:
+            self._check_committed_identity_generation()
+
     @classmethod
     def _is_structural_corruption_error(cls, exc: BaseException) -> bool:
         """Bare SQLITE_CORRUPT/NOTADB with no FTS provenance: canonical B-tree/schema/freelist damage,
