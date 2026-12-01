@@ -1561,8 +1561,11 @@ class StoreHolder:
     # ── Meta key/value (scheduler bookkeeping) ──
 
     def get_meta(self, key: str) -> Optional[str]:
-        """Read state_meta[key] on self._lock (not _read_ctx): fts_rebuild_step reads progress before its
-        write transaction and a WAL reader would not see it."""
+        """Honor an explicit read snapshot; otherwise read on the writer mutex so FTS maintenance
+        sees its progress before a write transaction (an independent WAL reader would not)."""
+        if self._pinned_read_conn() is not None:
+            row = self._read_one("SELECT value FROM state_meta WHERE key = ?", (key,))
+            return None if row is None else row[0]
         with self._lock:
             conn = self._conn if self._conn is not None else self._reopen_after_close_locked(context="meta read")
             row = conn.execute("SELECT value FROM state_meta WHERE key = ?", (key,)).fetchone()
