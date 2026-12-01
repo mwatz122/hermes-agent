@@ -710,7 +710,7 @@ class SQLiteSessionRepository:
 
     def metadata(self, session_id: SessionId) -> Optional[SessionMetadata]:
         holder = self._store.holder()
-        with refusals(holder, session_id):
+        with refusals(holder, session_id), holder.committed_identity_read():
             row = picker_metadata(holder, session_id)
         return _metadata_record(row) if row is not None else None
 
@@ -718,7 +718,7 @@ class SQLiteSessionRepository:
         self, query: SessionQuery, window: SessionWindow = SessionWindow(limit=20),
     ) -> tuple[SessionPickerEntry, ...]:
         holder = self._store.holder()
-        with refusals(holder):
+        with refusals(holder), holder.committed_identity_read():
             rows = list_picker_sessions(holder,
                 sources=_listed(query.sources), exclude_sources=_listed(query.exclude_sources),
                 cwd_prefix=query.cwd_prefix, limit=_sql_limit(window), offset=window.offset,
