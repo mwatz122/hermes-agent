@@ -97,7 +97,10 @@ class LineageRepository(Protocol):
         ...
 
     def lineage(self, session_id: SessionId) -> tuple[SessionId, ...]:
-        """The compression lineage holding the session, root first through its oldest continuations; ``()`` for an unknown id, ``(session_id,)`` for a fork child or when the session is off the walked chain."""
+        """The committed compression lineage holding the session, root first through its oldest continuations;
+        ``()`` for an unknown id, ``(session_id,)`` for a fork child or when the session is off the walked chain.
+        Reads edge identity without draining accounting or loading usage/prompt/tool snapshots.
+        """
         ...
 
     def chain(self, session_id: SessionId) -> tuple[SessionId, ...]:
