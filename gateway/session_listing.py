@@ -86,7 +86,7 @@ def legacy_readable(authority, actor, sid):
     read of it may show it without adopting it (``gateway/session_stored_reads.py``)."""
     from gateway.session_local_migration import legacy_row
     store = authority_persistence(authority)
-    row = store.sessions.get(sid)
+    row = store.sessions.metadata(sid)
     if actor.profile_id != authority.profile_id or row is None or not _native_reader(authority, actor):
         return False
     rule = owner_rule()
@@ -126,7 +126,7 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
                            include_hidden=include_hidden, workspace_key=workspace, search_text=query)
     sessions, seen, sources, exhausted = [], set(), [], False  # sources: (first row, current segment, listed row)
     while len(sessions) < limit:
-        rows = store.sessions.list_sessions(listing, SessionWindow(limit=_BATCH, offset=offset), compact_rows=True)
+        rows = store.sessions.picker_sessions(listing, SessionWindow(limit=_BATCH, offset=offset))
         end = offset + len(rows)
         for entry in rows:
             offset += 1
@@ -135,7 +135,7 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
             if not local and _messaging_platform(row.source) is None:
                 continue  # neither a local nor a messaging label (acp, unknown, ...): nothing this picker resumes
             sid = store.lineage.tip(row.session_id)
-            tip = store.sessions.get(sid)
+            tip = store.sessions.metadata(sid)
             if tip is None:
                 continue
             if not local:
@@ -209,7 +209,7 @@ def _stored_closed(authority, actor, owner):
     store = authority_persistence(authority)
     try:
         receipt, entry = restorable_receipt(authority, owner)
-        row = store.sessions.get(entry.session_id)
+        row = store.sessions.metadata(entry.session_id)
     except (KeyError, TypeError, ValueError, AttributeError):
         return False
     return ((same_owner(receipt['principal_id'], actor.subject) or 'session:operator' in actor.capabilities)

@@ -41,6 +41,8 @@ from persistence.conversation.sessions import (
     SessionLineageKind,
     SessionListEntry,
     SessionListRow,
+    SessionMetadata,
+    SessionPickerEntry,
     SessionOrder,
     SessionQuery,
     SessionRecencyEntry,
@@ -357,6 +359,16 @@ class SessionListingMixin:
             rows += sorted(pins, key=lambda row: (row["started_at"], row["session_id"]), reverse=True)
         project = query.project_compression_tips and exclude_children
         return tuple(self._entry(scope, table, row, project=project, compact=compact_rows, heads=heads) for row in rows)
+
+    def picker_sessions(
+        self, query: SessionQuery, window: SessionWindow = SessionWindow(limit=20),
+    ) -> tuple[SessionPickerEntry, ...]:
+        return tuple(SessionPickerEntry(
+            session=SessionMetadata(**{field.name: getattr(entry.session, field.name)
+                                      for field in dataclasses.fields(SessionMetadata)}),
+            preview=entry.preview, last_active=entry.last_active, lineage_root_id=entry.lineage_root_id,
+            lineage_ids=entry.lineage_ids, continuation_kind=entry.continuation_kind,
+        ) for entry in self.list_sessions(query, window, compact_rows=True))
 
     def search_by_id(
         self,
