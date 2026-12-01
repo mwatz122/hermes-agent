@@ -134,3 +134,18 @@ def test_committed_metadata_readers_respect_another_holders_corruption_report(tm
                     assert holder._conn.getconfig(flag)
         finally:
             reset_storage_state(holder.db_path)  # the latch belongs only to this disposable fixture
+
+
+@pytest.mark.platforms('linux')
+@pytest.mark.parametrize('read', _READS, ids=_READ_IDS)
+def test_committed_metadata_refuses_fresh_unlatched_wal_loss(tmp_path, read):
+    from tests.persistence_sqlite.core.test_deleted_wal_generation_guard import lose_sidecars
+    with open_persistence(profile_scope(home=tmp_path), eager=True) as owner:
+        owner.sessions.create(NewSession('s', 'cli'))
+        assert read(owner)
+        holder = raw_holder(owner)
+        assert holder._db_sidecar_identity and not holder._db_wal_generation_lost
+        lose_sidecars(holder.db_path, rename=False)
+        with pytest.raises(DeletedWalGeneration):
+            read(owner)
+        assert holder._db_wal_generation_lost
