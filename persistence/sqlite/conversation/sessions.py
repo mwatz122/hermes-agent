@@ -21,7 +21,8 @@ from persistence.conversation.sessions import (
     RecentSessionEntry, ReplaceSessionConfig, RosterSession, RosterSessions, RosterWorker, RuntimeLock,
     SessionCountQuery, SessionCwdUsage, SessionEdge, SessionExists, SessionFacetEntry, SessionLifecycleStatus,
     SessionLineageKind, SessionListEntry, SessionListRow, SessionOrder, SessionQuery, SessionRecencyEntry,
-    SessionRecord, SessionWindow, SkillScaffoldedSession, TitleConflict, TitleSource, is_corrupt_model_config,
+    SessionMetadata, SessionPickerEntry, SessionRecord, SessionWindow, SkillScaffoldedSession,
+    TitleConflict, TitleSource, is_corrupt_model_config,
 )
 from session_rules import onboarding_flow
 from session_rules.legacy_local import same_owner
@@ -44,13 +45,14 @@ from ._store.portability import (
 from ._store.prompt_refresh import count_sessions_with_stored_prompt, prompt_refresh_epoch, request_prompt_refresh
 from ._store.search import search_sessions_by_id
 from ._store.sql_common import _sql_session_last_active
+from ._store.session_list import picker_metadata
 from ._store.sessions import (
     INTERNAL_LISTING_SOURCES, _own_profile_name, _parse_model_config,
     backfill_acp_session_cwd, backfill_null_session_profiles, backfill_repo_roots,
     clear_session_activity_labels, count_empty_sessions, create_session, declared_scope_identity, delete_empty_sessions,
     delete_session, delete_session_if_empty, delete_sessions, discard_unadmitted_session, end_session, get_session,
     get_session_delete_targets, get_session_list_row, get_session_model_config_value, list_recent_sessions_bounded,
-    list_sessions_rich, patch_session_model_config, promote_to_session_reset, publish_session_git_metadata,
+    list_picker_sessions, list_sessions_rich, patch_session_model_config, promote_to_session_reset, publish_session_git_metadata,
     reopen_session, resolve_session_id, retire_undrained_queue_rows, search_sessions, session_count,
     session_count_by_source, session_count_ge, session_lifecycle_statuses, session_unread, set_session_archived,
     set_session_hidden, set_session_pinned, set_session_read, set_session_yolo, touch_session_activity,
@@ -265,6 +267,31 @@ def _sql_limit(window: SessionWindow) -> int:
 def _last_active(row: Mapping[str, Any]) -> Optional[float]:
     value = row.get("last_active")
     return None if value is None else float(value)
+
+
+def _metadata_record(row: Mapping[str, Any]) -> SessionMetadata:
+    origin = _json_value(row.get("origin_json"))
+    started = stored_instant(row.get("started_at"), session_id=row["id"], field="started_at")
+    ended = stored_instant(row.get("ended_at"), session_id=row["id"], field="ended_at")
+    return SessionMetadata(
+        session_id=SessionId(row["id"]), source=row.get("source") or "", user_id=row.get("user_id"),
+        session_key=row.get("session_key"), chat_id=row.get("chat_id"), chat_type=row.get("chat_type"),
+        thread_id=row.get("thread_id"), display_name=row.get("display_name"),
+        origin=dict(origin) if isinstance(origin, Mapping) else None, profile_name=row.get("profile_name"),
+        transport_profile=row.get("transport_profile"), title=row.get("title"), model=row.get("model"),
+        started_at=(started or UNTRUSTED_INSTANT).timestamp(), ended_at=None if ended is None else ended.timestamp(),
+        end_reason=row.get("end_reason"), message_count=row.get("message_count", 0),
+        git_branch=row.get("git_branch"), pinned=bool(row.get("pinned")),
+        runtime_revision=int(row.get("runtime_revision") or 0), runtime_generation=int(row.get("runtime_generation") or 0),
+    )
+
+
+def _picker_entry(row: Mapping[str, Any]) -> SessionPickerEntry:
+    return SessionPickerEntry(
+        session=_metadata_record(row), preview=row.get("preview") or "", last_active=_last_active(row),
+        lineage_root_id=row.get("_lineage_root_id"), lineage_ids=_ids(row.get("_lineage_ids") or ()),
+        continuation_kind=row.get("continuation_kind"),
+    )
 
 
 def _list_entry(holder: StoreHolder, row: Mapping[str, Any], *, compact: bool = False) -> SessionListEntry:
@@ -721,6 +748,30 @@ class SQLiteSessionRepository:
         with refusals(holder, session_id):
             row = get_session(holder, session_id)
         return session_record(row) if row else None
+
+    def metadata(self, session_id: SessionId) -> Optional[SessionMetadata]:
+        holder = self._store.holder()
+        with refusals(holder, session_id):
+            row = picker_metadata(holder, session_id)
+        return _metadata_record(row) if row is not None else None
+
+    def picker_sessions(
+        self, query: SessionQuery, window: SessionWindow = SessionWindow(limit=20),
+    ) -> tuple[SessionPickerEntry, ...]:
+        holder = self._store.holder()
+        with refusals(holder):
+            rows = list_picker_sessions(holder,
+                sources=_listed(query.sources), exclude_sources=_listed(query.exclude_sources),
+                cwd_prefix=query.cwd_prefix, limit=_sql_limit(window), offset=window.offset,
+                include_children=query.include_children, min_message_count=query.min_message_count,
+                project_compression_tips=query.project_compression_tips,
+                order_by_last_active=query.order is SessionOrder.LAST_ACTIVE, include_archived=query.include_archived,
+                archived_only=query.archived_only, id_query=query.id_query, search_query=query.search_text,
+                include_pinned=query.include_pinned, session_key=query.session_key,
+                include_hidden=query.include_hidden, include_subagents=query.include_subagents,
+                local_created_sources=_optional_list(query.local_created_sources), workspace_key=query.workspace_key,
+            )
+        return tuple(_picker_entry(row) for row in rows)
 
     def owns_session(self, session_id: SessionId) -> bool:
         holder = self._store.holder()
