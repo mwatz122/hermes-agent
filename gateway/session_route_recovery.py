@@ -92,7 +92,7 @@ def _row_entry(row, platform, route, profile):
 def _mount_plan(authority, sid):
     """``(route, entry, routed)`` for a row a route or a messaging-platform row can stand for, else
     None. Reads only: ``restore_routed_session`` mounts it, the stored picker lists it."""
-    row = authority_persistence(authority).sessions.get(sid)
+    row = authority_persistence(authority).sessions.metadata(sid)
     route = row.session_key if row is not None else None
     platform = _messaging_platform(row.source) if route else None
     if platform is None or authority.logical_owner(sid) != sid:
