@@ -76,6 +76,9 @@ def _inspect_local(authority, actor, ref, live, epoch):
         visibility = store.sessions.list_row(target.session_id)
         if visibility is None:
             raise AuthorityRefusal('not_found')
+        # The pin vouches for transactional consistency, not that the database path still
+        # names its inode. Fence the entire projection after controls and visibility too.
+        store.sessions.metadata(ref.session_id)
         if not consistent():
             raise AuthorityRefusal('storage_unavailable')
         return {'session_id': ref.session_id, 'profile_id': authority.profile_id,
