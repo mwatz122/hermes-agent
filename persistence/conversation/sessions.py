@@ -1159,7 +1159,8 @@ class SessionRepository(Protocol):
 
     def metadata(self, session_id: SessionId) -> Optional[SessionMetadata]:
         """Fresh committed identity/lifecycle/picker cells of this physical row; no accounting
-        drain or prompt/tool hydration. Missing rows and storage refusals match ``get``.
+        drain or prompt/tool hydration. Missing rows return ``None``; a stale or quarantined
+        store refuses instead of serving identity from a retired generation.
         """
         ...
 
