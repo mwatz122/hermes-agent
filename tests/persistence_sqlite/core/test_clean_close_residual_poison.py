@@ -20,7 +20,7 @@ from persistence.sqlite.conversation._store.sessions import create_session
 
 
 @pytest.mark.requires_wal  # the sticky flag exists only for a recorded WAL/SHM generation; DELETE mode has none
-@pytest.mark.parametrize("entry", ["normal", "optimize", "rebuild", "vacuum", "error_branch"])
+@pytest.mark.parametrize("entry", ["normal", "optimize", "rebuild", "vacuum", "error_branch", "metadata"])
 def test_clean_close_never_causes_false_sticky_loss(tmp_path, monkeypatch, entry):
     path = tmp_path / "synthetic.db"
     db = StoreHolder(db_path=path)
@@ -100,6 +100,9 @@ def test_clean_close_never_causes_false_sticky_loss(tmp_path, monkeypatch, entry
                 rebuild_fts(db)
             elif entry == "vacuum":
                 SQLiteStoreAdmin(path, read_only=False).vacuum()
+            elif entry == "metadata":
+                with db.committed_identity_read():
+                    db._read_one("SELECT id FROM sessions WHERE id='synthetic'")
             else:
                 db._execute_write(inject_error)
         except BaseException as e:

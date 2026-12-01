@@ -111,7 +111,7 @@ async def probe(mode):
                                         owner_transport=None, owner_session_record=None)
                         children.append(child)
                     command = (shlex.quote(Path(sys.executable).as_posix()) + ' -c ' + shlex.quote(
-                        "import pathlib,time;print('PROCESS_OWNED',flush=True);p=pathlib.Path(" + repr(str(gate)) + ");\nwhile not p.exists(): time.sleep(.02)"))
+                        "import pathlib,time;print('PROCESS_OWNED',flush=True);p=pathlib.Path(" + repr(gate.as_posix()) + ");\nwhile not p.exists(): time.sleep(.02)"))
                     for task, route in [(sid, live.route), ('foreign', live.route), (sid, 'wrong-route')]:
                         processes.append(process_registry.spawn_local(command, cwd=str(home), task_id=task,
                                                                       owner_task_id=task, session_key=route))

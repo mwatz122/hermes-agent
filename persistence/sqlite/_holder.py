@@ -1142,11 +1142,17 @@ class StoreHolder:
     def _check_committed_identity_generation(self) -> None:
         """Probe the file without the writer mutex; settle an observed refusal under that mutex.
 
-        Never probe live WAL sidecars without the mutex: a clean close temporarily unlinks them.
-        Healthy identity reads must remain independent of the accounting writer.
+        An unlocked sidecar stat only requests a locked recheck: a clean close can unlink them
+        temporarily, so it must never latch WAL loss. Healthy reads with unchanged recorded
+        sidecars remain independent of the accounting writer. An unrecorded WAL needs the
+        existing locked descriptor probe before it can establish a generation.
         """
         replaced = self._db_file_was_replaced()
-        if (replaced or self._db_replaced or self._db_wal_generation_lost or self._db_corrupt
+        sidecars = self._db_sidecar_identity
+        wal_changed = self._wal_active and (not sidecars or any(
+            _stat_db_file_identity(Path(os.fspath(self.db_path) + suffix)) != identity
+            for suffix, identity in sidecars.items()))
+        if (replaced or wal_changed or self._db_replaced or self._db_wal_generation_lost or self._db_corrupt
                 or storage_state(self.db_path) == STORAGE_CORRUPT):
             with self._lock:
                 self._raise_if_db_corrupt(storage=True)

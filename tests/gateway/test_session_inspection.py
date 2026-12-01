@@ -214,3 +214,24 @@ async def test_operator_scope_must_come_from_verified_transport_and_never_change
     allowed = await operator.dispatch(_request(ref))
     assert allowed.get('result', {}).get('session_id') == ref.session_id, allowed
     assert db.bindings.receipt(ref.session_id) == receipt and not authority.sessions
+
+
+@pytest.mark.platforms('posix')
+@pytest.mark.asyncio
+async def test_database_replacement_during_control_projection_refuses_the_entire_inspection(owner, monkeypatch):
+    from gateway import session_ancillary
+    from tests.persistence_sqlite.core.test_same_store_generation import _replace_state_db
+    _, _, authority, connection, ref = owner
+    original = session_ancillary.control_snapshot_for_target
+    replaced = False
+    def replace_after_controls(store, target):
+        nonlocal replaced
+        result = original(store, target)
+        if not replaced:
+            replaced = True
+            _replace_state_db(store.scope.profile_dir, store)
+        return result
+    monkeypatch.setattr(session_ancillary, 'control_snapshot_for_target', replace_after_controls)
+    response = await connection.dispatch(_request(ref))
+    assert replaced and response.get('error', {}).get('message') == 'storage_unavailable', response
+    assert raw_holder(authority.persistence)._db_replaced
