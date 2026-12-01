@@ -1,6 +1,7 @@
 """``serves_same_store`` on SQLite is holder identity: a handle opened after ``state.db`` was replaced serves the new
 generation, and the handle that held the old one does not serve the same store as it."""
 
+import contextlib
 import os
 import sqlite3
 
@@ -10,7 +11,7 @@ from persistence import DeletedWalGeneration, StoreQuarantined, StoreReplaced
 from persistence.conversation.sessions import NewSession, SessionQuery
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._state.health import mark_storage_corrupt, reset_storage_state
-from persistence_assembly import open_persistence, profile_scope
+from persistence_assembly import open_persistence, open_persistence_reader, profile_scope
 from tests.fixtures.storage_holder import raw_holder
 
 _READS = [
@@ -138,14 +139,26 @@ def test_committed_metadata_readers_respect_another_holders_corruption_report(tm
 
 @pytest.mark.platforms('linux')
 @pytest.mark.parametrize('read', _READS, ids=_READ_IDS)
-def test_committed_metadata_refuses_fresh_unlatched_wal_loss(tmp_path, read):
+@pytest.mark.parametrize('kind', ['writer', 'reader', 'reader-unrecorded'])
+def test_committed_metadata_refuses_fresh_unlatched_wal_loss(tmp_path, read, kind):
     from tests.persistence_sqlite.core.test_deleted_wal_generation_guard import lose_sidecars
     with open_persistence(profile_scope(home=tmp_path), eager=True) as owner:
         owner.sessions.create(NewSession('s', 'cli'))
-        assert read(owner)
-        holder = raw_holder(owner)
-        assert holder._db_sidecar_identity and not holder._db_wal_generation_lost
-        lose_sidecars(holder.db_path, rename=False)
-        with pytest.raises(DeletedWalGeneration):
-            read(owner)
-        assert holder._db_wal_generation_lost
+        opened = contextlib.nullcontext(owner) if kind == 'writer' else open_persistence_reader(tmp_path)
+        with opened as reader:
+            assert read(reader)
+            holder = raw_holder(reader)
+            assert holder._db_sidecar_identity and not holder._db_wal_generation_lost
+            if kind != 'writer':
+                assert holder.read_only and not holder._wal_active
+            if kind == 'reader-unrecorded':
+                # Existing descriptor-probe branch: a healthy empty identity is not loss,
+                # but losing the real mapped sidecars before the next read must refuse.
+                holder._db_sidecar_identity = {}
+                assert read(reader)
+                assert holder._db_sidecar_identity
+                holder._db_sidecar_identity = {}
+            lose_sidecars(holder.db_path, rename=False)
+            with pytest.raises(DeletedWalGeneration):
+                read(reader)
+            assert holder._db_wal_generation_lost

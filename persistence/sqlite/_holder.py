@@ -1067,7 +1067,7 @@ class StoreHolder:
             return any(
                 _stat_db_file_identity(Path(base + suffix)) != ident for suffix, ident in recorded.items()
             )
-        if not self._wal_active:  # no sidecar generation to lose; keep /proc off the hot path
+        if not self._wal_active and not self.read_only:  # a mode=ro connection can also hold WAL mappings
             return False
         if sys.platform.startswith("linux"):
             watched = _watched_sqlite_sidecar_paths(self.db_path)
@@ -1145,11 +1145,12 @@ class StoreHolder:
         An unlocked sidecar stat only requests a locked recheck: a clean close can unlink them
         temporarily, so it must never latch WAL loss. Healthy reads with unchanged recorded
         sidecars remain independent of the accounting writer. An unrecorded WAL needs the
-        existing locked descriptor probe before it can establish a generation.
+        existing locked descriptor probe before it can establish a generation. Read-only holders
+        also own WAL mappings, despite never enabling the writer's _wal_active flag.
         """
         replaced = self._db_file_was_replaced()
         sidecars = self._db_sidecar_identity
-        wal_changed = self._wal_active and (not sidecars or any(
+        wal_changed = (self._wal_active or self.read_only) and (not sidecars or any(
             _stat_db_file_identity(Path(os.fspath(self.db_path) + suffix)) != identity
             for suffix, identity in sidecars.items()))
         if (replaced or wal_changed or self._db_replaced or self._db_wal_generation_lost or self._db_corrupt
