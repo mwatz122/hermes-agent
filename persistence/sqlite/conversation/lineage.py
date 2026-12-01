@@ -120,7 +120,7 @@ class SQLiteLineageRepository:
 
     def lineage(self, session_id: SessionId) -> tuple[SessionId, ...]:
         holder = self._store.holder()
-        with refusals(holder, session_id):
+        with refusals(holder, session_id), holder.committed_identity_read():
             return tuple(SessionId(sid) for sid in get_compression_lineage(holder, session_id))
 
     def chain(self, session_id: SessionId) -> tuple[SessionId, ...]:
