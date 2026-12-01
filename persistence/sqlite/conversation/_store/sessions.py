@@ -27,6 +27,9 @@ from persistence.sqlite.conversation._store.compression import (
 from persistence.sqlite.conversation._store.core import CANONICAL_BOT_CHAT_TITLE, _delete_unreferenced_system_prompts, _session_row_dict
 from persistence.sqlite.conversation._store.messages import _bump_conversation_generation, _display_messages_from_conn, _is_explicit_fork_child_row
 from persistence.sqlite.conversation._store.portability import _compact_session_cols
+from persistence.sqlite.conversation._store.session_list import (
+    ListProjection, picker_columns, project_compression_tips as _project_compression_tips,
+)
 from persistence.sqlite.conversation._store.write_guards import _guarded_ids
 
 
@@ -1319,13 +1322,41 @@ def list_sessions_rich(
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
     workspace_key: str | None = None, include_preview: bool = True,
 ) -> list[dict[str, Any]]:
+    """Usage-bearing listing; flush accounting before reading its existing rich/compact cells."""
+    holder.flush_for_read()
+    return _list_sessions_rows(holder, source=source, sources=sources, exclude_sources=exclude_sources,
+        cwd_prefix=cwd_prefix, limit=limit, offset=offset, include_children=include_children,
+        min_message_count=min_message_count, project_compression_tips=project_compression_tips,
+        order_by_last_active=order_by_last_active, include_archived=include_archived, archived_only=archived_only,
+        id_query=id_query, search_query=search_query, include_pinned=include_pinned, session_key=session_key,
+        include_hidden=include_hidden, include_subagents=include_subagents,
+        local_created_sources=local_created_sources, workspace_key=workspace_key, include_preview=include_preview,
+        projection=ListProjection.COMPACT if compact_rows else ListProjection.RICH)
+
+
+def list_picker_sessions(holder: StoreHolder, **filters) -> list[dict[str, Any]]:
+    """The same list window, with committed metadata and no unused usage/prompt hydration."""
+    return _list_sessions_rows(holder, projection=ListProjection.PICKER, **filters)
+
+
+def _list_sessions_rows(
+    holder: StoreHolder, source: str | None = None, sources: list[str] | None = None, exclude_sources: list[str] | None = None,
+    cwd_prefix: str | None = None, limit: int = 20, offset: int = 0, include_children: bool = False,
+    min_message_count: int = 0, project_compression_tips: bool = True,
+    order_by_last_active: bool = False, include_archived: bool = False, archived_only: bool = False,
+    id_query: str | None = None, search_query: str | None = None,
+    include_pinned: bool = False, session_key: str | None = None, include_hidden: bool = False,
+    include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
+    workspace_key: str | None = None, include_preview: bool = True,
+    projection: ListProjection = ListProjection.RICH,
+) -> list[dict[str, Any]]:
     """List sessions with preview and ``last_active`` in one query. ``order_by_last_active`` sorts
     by the chain TIP via a recursive CTE (the only path honouring ``id_query`` / ``search_query``);
     ``include_pinned`` back-fills pins the page missed, still obeying the other
     filters except archived: a pin is an explicit keep, so a pinned row stamped
     archived must still return. ``local_created_sources`` restricts ``source='local'``
     rows to those surfaces before LIMIT/OFFSET. ``workspace_key``: the ``hermes -c`` folder rule."""
-    holder.flush_for_read()  # rows carry token/cost totals
+    compact_rows = projection is not ListProjection.RICH
     where_clauses, params = _session_filter_where(
         exclude_children=not include_children, source=source, sources=sources, session_key=session_key,
         exclude_sources=exclude_sources, cwd_prefix=cwd_prefix, min_message_count=min_message_count,
@@ -1348,7 +1379,7 @@ def list_sessions_rich(
     # Shared projection head of the three list queries (whitespace is part of the SQL text).
     preview_expr = _sql_preview_raw() if include_preview else "NULL AS _preview_raw"
     select_head = (
-        f"SELECT {_compact_session_cols(holder.db_path.parent) if compact_rows else 's.*'}"
+        f"SELECT {picker_columns() if projection is ListProjection.PICKER else _compact_session_cols(holder.db_path.parent) if compact_rows else 's.*'}"
         + ("" if compact_rows else ", COALESCE(sp.prompt, s.system_prompt) AS _system_prompt_resolved")
         + f",\n                    {preview_expr},\n                    "
     )
@@ -1460,10 +1491,8 @@ def list_sessions_rich(
                 seen_ids.add(s["id"])
                 sessions.append(s)
     if project_compression_tips and not include_children:
-        from persistence.sqlite.conversation._store.session_list import (
-            project_compression_tips as _project_compression_tips,
-        )
-        sessions = _project_compression_tips(holder, sessions, compact_rows, include_preview=include_preview)
+        sessions = _project_compression_tips(
+            holder, sessions, compact_rows, include_preview=include_preview, projection=projection)
     if heads:
         from persistence.sqlite.conversation._store.local import annotate_local_lineages
         sessions = annotate_local_lineages(sessions, heads)
