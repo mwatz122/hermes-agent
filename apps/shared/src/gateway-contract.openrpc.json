@@ -41333,6 +41333,95 @@
         "title": "SessionHistoryResult",
         "type": "object"
       },
+      "SessionInspection": {
+        "additionalProperties": false,
+        "description": "One read generation of a canonical local receipt, its current segment and persisted controls.\n\nThis snapshot grants no input/control authority. Revision and generation belong to the logical\nsession; archive/hidden/end flags and controls belong to ``resolved_id``.",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile_id": {
+            "title": "Profile Id",
+            "type": "string"
+          },
+          "instance_id": {
+            "title": "Instance Id",
+            "type": "string"
+          },
+          "authority_epoch": {
+            "title": "Authority Epoch",
+            "type": "integer"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "execution_generation": {
+            "title": "Execution Generation",
+            "type": "integer"
+          },
+          "resolved_id": {
+            "title": "Resolved Id",
+            "type": "string"
+          },
+          "lineage": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Lineage",
+            "type": "array"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "archived": {
+            "title": "Archived",
+            "type": "boolean"
+          },
+          "hidden": {
+            "title": "Hidden",
+            "type": "boolean"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "in_memory": {
+            "title": "In Memory",
+            "type": "boolean"
+          },
+          "control": {
+            "$ref": "#/components/schemas/SessionControlSnapshot"
+          }
+        },
+        "required": [
+          "session_id",
+          "profile_id",
+          "instance_id",
+          "authority_epoch",
+          "revision",
+          "execution_generation",
+          "resolved_id",
+          "lineage",
+          "source",
+          "archived",
+          "hidden",
+          "ended_at",
+          "in_memory",
+          "control"
+        ],
+        "title": "SessionInspection",
+        "type": "object"
+      },
       "SessionInterruptParams": {
         "additionalProperties": false,
         "properties": {
@@ -53873,6 +53962,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/CanonicalSessionInfo"
+        }
+      }
+    },
+    {
+      "name": "session.inspect",
+      "summary": "Atomic read-only identity, lineage, visibility flags and persisted controls of an exact receipt-backed local session, including a closed or retired one. Never restores a route, adopts compression, subscribes a viewer or changes input ownership. Other session kinds or invalid receipts refuse. Discover with session-inspect-v1.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalSessionParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionInspection"
         }
       }
     },

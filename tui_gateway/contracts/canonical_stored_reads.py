@@ -9,6 +9,7 @@ from typing import Literal
 from .base import Result
 from .canonical_sessions import CanonicalSessionParams
 from .common import TranscriptMessage
+from .config_free_tier_control import SessionControlSnapshot
 from .registry import canonical_method
 
 
@@ -79,3 +80,33 @@ canonical_method('session.transcript', params=StoredTranscriptParams, result=Sto
                      "unknown child is `available: false`. Refusals: invalid_params (a cursor issued for "
                      "another session, child or order, or not by this read), not_found, permission_denied, "
                      "profile_mismatch.")
+
+
+class SessionInspection(Result):
+    """One read generation of a canonical local receipt, its current segment and persisted controls.
+
+    This snapshot grants no input/control authority. Revision and generation belong to the logical
+    session; archive/hidden/end flags and controls belong to ``resolved_id``.
+    """
+
+    session_id: str
+    profile_id: str
+    instance_id: str
+    authority_epoch: int
+    revision: int
+    execution_generation: int
+    resolved_id: str
+    lineage: list[str]
+    source: str
+    archived: bool
+    hidden: bool
+    ended_at: float | None
+    in_memory: bool
+    control: SessionControlSnapshot
+
+
+canonical_method('session.inspect', params=CanonicalSessionParams, result=SessionInspection,
+                 doc="Atomic read-only identity, lineage, visibility flags and persisted controls of an "
+                     "exact receipt-backed local session, including a closed or retired one. Never "
+                     "restores a route, adopts compression, subscribes a viewer or changes input ownership. "
+                     "Other session kinds or invalid receipts refuse. Discover with session-inspect-v1.")
