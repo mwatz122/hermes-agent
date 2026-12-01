@@ -66,20 +66,23 @@ def _inspect_local(authority, actor, ref, live, epoch):
     with lock, store.messages.read_snapshot() as consistent:
         if store.runtime.current_epoch() != epoch:
             raise AuthorityRefusal('stale_epoch')
-        root = store.sessions.get(ref.session_id)
+        root = store.sessions.metadata(ref.session_id)
         if root is None:
             raise AuthorityRefusal('not_found')
         receipt, target = _inspection_receipt(authority, actor, ref, live)
         # Controls follow the read-only validated compression projection, never the stored
         # receipt's stale tip and never another conversation now using its old route.
         control = control_snapshot_for_target(store, target.session_id)
+        visibility = store.sessions.list_row(target.session_id)
+        if visibility is None:
+            raise AuthorityRefusal('not_found')
         if not consistent():
             raise AuthorityRefusal('storage_unavailable')
         return {'session_id': ref.session_id, 'profile_id': authority.profile_id,
                 'instance_id': authority.instance_id, 'authority_epoch': epoch,
                 'revision': root.runtime_revision, 'execution_generation': root.runtime_generation,
                 'resolved_id': target.session_id, 'lineage': receipt['lineage'],
-                'source': target.source, 'archived': target.archived, 'hidden': target.hidden,
+                'source': target.source, 'archived': visibility.archived, 'hidden': visibility.hidden,
                 'ended_at': target.ended_at, 'in_memory': live is not None, 'control': control}
 
 
@@ -94,7 +97,7 @@ def _inspection_receipt(authority, actor, ref, live):
         if live is not None and (live.source is None or live.route != receipt['route']
                                  or live.source.to_dict() != entry.origin.to_dict()):
             raise AuthorityRefusal('stale_generation')
-        target = authority_persistence(authority).sessions.get(entry.session_id)
+        target = authority_persistence(authority).sessions.metadata(entry.session_id)
         if target is None:
             raise AuthorityRefusal('not_found')
         return receipt, target
