@@ -11,7 +11,7 @@ import threading
 import pytest
 
 from tests.fixtures.storage_holder import policy_key, raw_holder
-from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+from tests.gateway.fixtures.storage_handles import close_storage_handles
 from tests.gateway.test_session_create_tier_cwd import _owner
 
 pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp')
@@ -36,6 +36,7 @@ def _no_writes(monkeypatch, db):
     def refused(*args, **kwargs):
         pytest.fail('inspection attempted a durable write')
     monkeypatch.setattr(raw_holder(db), '_execute_write', refused)
+    monkeypatch.setattr(raw_holder(db), 'flush_for_read', refused)
 
 
 @pytest.mark.asyncio
@@ -118,28 +119,23 @@ async def test_inspection_refuses_without_adoption_or_ownership_changes(owner, m
     _, _, authority, connection, ref = owner
     db = authority.persistence
     params = {}
-    if case == 'missing':
-        ref = replace(ref, session_id='absent')
-    elif case == 'capability':
-        connection.actor = replace(connection.actor, capabilities=frozenset())
-    elif case == 'foreign_actor':
-        connection.actor = replace(connection.actor, subject='foreign')
-    elif case == 'profile':
-        connection.actor = replace(connection.actor, profile_id='foreign')
-    elif case == 'selector':
-        params['profile'] = 'foreign'
-    elif case == 'retired':
-        authority.retired = True
-    elif case == 'epoch':
-        db.runtime.begin_epoch(instance_id='successor')
-    elif case in {'route', 'lineage', 'policy'}:
+    def corrupt_receipt():
         receipt = json.loads(db.state_meta.get(policy_key(ref.session_id)))
         receipt[case] = {'route': 'foreign-route', 'lineage': ['foreign'], 'policy': {}}[case]
         db.state_meta.set(policy_key(ref.session_id), json.dumps(receipt))
-    elif case == 'control':
-        db.state_meta.set('loop:' + ref.session_id, 'invalid JSON')
-    elif case == 'params':
-        params['adopt'] = False  # unsupported options cannot change the native contract
+    changes = {
+        'missing': lambda: params.update(session_id='absent'),
+        'capability': lambda: setattr(connection, 'actor', replace(connection.actor, capabilities=frozenset())),
+        'foreign_actor': lambda: setattr(connection, 'actor', replace(connection.actor, subject='foreign')),
+        'profile': lambda: setattr(connection, 'actor', replace(connection.actor, profile_id='foreign')),
+        'selector': lambda: params.update(profile='foreign'),
+        'retired': lambda: setattr(authority, 'retired', True),
+        'epoch': lambda: db.runtime.begin_epoch(instance_id='successor'),
+        'route': corrupt_receipt, 'lineage': corrupt_receipt, 'policy': corrupt_receipt,
+        'control': lambda: db.state_meta.set('loop:' + ref.session_id, 'invalid JSON'),
+        'params': lambda: params.update(adopt=False),
+    }
+    changes[case]()
     authority.sessions.clear()
     _no_writes(monkeypatch, db)
     response = await connection.dispatch(_request(ref, **params))
