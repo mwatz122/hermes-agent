@@ -245,9 +245,13 @@ def typed_ask_fields(msg: Mapping[str, Any]) -> Optional[dict]:
 
 def replay_metadata_fields(msg: Mapping[str, Any]) -> dict:
     """``scaffolding_replay_fields`` plus the typed-ask stamp (``previous_message`` must not read a
-    multimodal turn's flattened injected context back) and compaction's span ledger and written mark (a
-    proactive prune or the next compaction re-persists this view; the ledger's digest fences any rewrite)."""
+    multimodal turn's flattened injected context back), compaction's span ledger and written mark (a
+    proactive prune or the next compaction re-persists this view; the ledger's digest fences any rewrite)
+    and the row's ``display_kind``, as every other history reload keeps it: a heartbeat or goal prompt stays
+    a notification, never taken for the person's ask (#162479). All persistence-only."""
     fields = scaffolding_replay_fields(msg)
+    if isinstance(msg.get("display_kind"), str) and msg["display_kind"]:
+        fields["display_kind"] = msg["display_kind"]
     if (typed := typed_ask_text(msg)) is not None:
         fields["display_metadata"] = {**fields.get("display_metadata", {}), TYPED_ASK: typed}
     metadata = msg.get("display_metadata")
