@@ -29,6 +29,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, Mapping, MutableMapping, Optional
 
+from persistence.conversation.messages import STORED_DISPLAY_KIND
 from session_rules.turns import (
     ABSORBED_MESSAGE_UIDS,
     COMPACTION_SPANS,
@@ -109,7 +110,8 @@ def _loaded_form(text: str) -> bool:
 def origin_of(message: Mapping[str, Any]) -> dict[str, Any]:
     """Where a row's text came from, as the producer holds it: durable uid, stored id, role, display kind."""
     row_id = message.get("_row_id")
-    display_kind = message.get("display_kind")
+    # A messaging-gateway replay keeps the stored type aside, not as ``display_kind`` (STORED_DISPLAY_KIND).
+    display_kind = message.get("display_kind") or message.get(STORED_DISPLAY_KIND)
     return {
         "message_uid": message_uid_or_none(message),
         "row_id": row_id if type(row_id) is int and row_id > 0 else None,
@@ -368,7 +370,7 @@ def carrier_provenance(message: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     (one the compressor could not stamp is never shown as an ordinary row). ``{"status": "invalid"}``: a ledger that is
     malformed or no longer describes the content. ``complete``/``incomplete`` add ``spans``, each
     ``{kind, length}`` plus, for copied or unattributed text, its ``text`` and (copied) its ``origin``;
-    ``incomplete`` when any span is unattributed or lacks its source row's uid or stored id."""
+    ``incomplete`` when any span is unattributed or lacks its source message's uid."""
     if message.get("role") not in ("user", "assistant"):
         return None
     metadata = message.get("display_metadata")
