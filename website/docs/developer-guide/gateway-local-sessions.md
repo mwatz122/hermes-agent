@@ -251,9 +251,12 @@ listener keeps working.
   can name a parent session's rows the text came from. A row the compressor folded from several rows,
   or one holding a todo snapshot it has no record for, is `unattributed`. At the commit boundary
   every user or assistant row compaction wrote or rewrote without a record that verifies (the
-  continuation placeholder, a steer copied in as the person's last ask, a row salvage cut) is marked
-  `compaction_written` and reads `absent`; rows carried unchanged stay ordinary rows. A person's next
-  message the pre-call repair folds into such a row reads `absent` too: the row then holds both. These
+  continuation placeholder, a steer copied in as the person's last ask, a row salvage cut, any row
+  holding a record that no longer verifies) is marked `compaction_written` and reads `absent`; rows
+  carried unchanged stay ordinary rows. Every row the todo fold or the anchor writes into is marked
+  too, as is the row `/compress here N` folds its kept tail onto, so a person's next message the
+  pre-call repair folds into such a row reads `absent`: the row then holds both. A person's own text
+  the todo fold stamped before the row's first write names that row's stored id as its source. These
   display rows carry only the verified verdict; the raw
   `display_metadata.compaction_spans` that other surfaces return with stored rows (such as
   `session.resume`'s `messages`) is unverified and is not provenance. A reader deciding who wrote a carrier's text, such
