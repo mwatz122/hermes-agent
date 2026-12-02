@@ -183,3 +183,32 @@ def test_the_continuation_placeholder_reads_absent():
 
     assert outcome == "placeholder_appended"
     assert rows and all(row["compaction_provenance"] == {"status": "absent"} for row in rows)
+
+
+def test_a_folded_person_row_merged_with_the_next_message_reads_absent_not_ordinary():
+    """The next turn's pre-call repair merges the person's next message in and drops the ledger."""
+    from session_rules.turns import _merge_consecutive_users
+    person = {"role": "user", "content": "check the logs", "message_uid": "uid-person", "_row_id": 7}
+    compressed = [{"role": "system", "content": "system"}, _stamped_carrier(),
+                  {"role": "assistant", "content": "working"}, dict(person)]
+    _after_pipeline(compressed, [person])
+
+    merged, repairs = _merge_consecutive_users([*compressed, {"role": "user", "content": "ok go ahead"}])
+
+    from tui_gateway import server
+    assert repairs == 1
+    (row,) = [row for row in server._history_to_messages(merged) if "ok go ahead" in row["text"]]
+    assert row["compaction_provenance"] == {"status": "absent"}
+
+
+def test_the_compress_here_seam_never_leaves_an_ordinary_row():
+    """``/compress here N`` folds the verbatim tail's first user turn onto the head's unanswered user row."""
+    from hermes_cli.partial_compress import rejoin_compressed_head_and_tail
+    from tui_gateway import server
+    head = [{"role": "system", "content": "system"}, _stamped_carrier(), {"role": "assistant", "content": "working"},
+            {"role": "user", "content": "check the logs", "message_uid": "uid-person"}]
+
+    joined = rejoin_compressed_head_and_tail(head, [{"role": "user", "content": "stop the deploy"}])
+
+    (row,) = [row for row in server._history_to_messages(joined) if "stop the deploy" in (row.get("text") or "")]
+    assert row["compaction_provenance"] == {"status": "absent"}

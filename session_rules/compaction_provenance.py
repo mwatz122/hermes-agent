@@ -270,6 +270,7 @@ def stamp_todo_fold(message: MutableMapping[str, Any], held: Optional[tuple[Span
     """A ledgered row (*held*: its spans before) with the todo snapshot appended; standalone when *held* is ``()``."""
     if held is not None:
         stamp(message, (*held, *((Span(FRAME, "\n\n"),) if held else ()), Span(TODO_SNAPSHOT, snapshot)))
+    mark_written(message)  # a merge may later drop the ledger: the row still holds compaction's todo text
 
 
 def stamp_anchor_merge(target: MutableMapping[str, Any], anchor: Mapping[str, Any], held: Optional[tuple[Span, ...]]) -> None:
@@ -296,6 +297,8 @@ def stamp_trimmed(message: MutableMapping[str, Any], held: Optional[tuple[Span, 
 
 
 def _row_key(message: Mapping[str, Any]) -> tuple:
+    # Rows without a uid share ``None``: a compaction-written copy matching such a row's role and text exactly
+    # stays unmarked, which is only possible for text identical to a stored row's.
     return message_uid_or_none(message), message.get("role"), json.dumps(message.get("content"), sort_keys=True, default=str)
 
 
@@ -311,8 +314,10 @@ def seal_compaction(compacted: list, originals: list) -> None:
         if isinstance(metadata, Mapping) and COMPACTION_SPANS in metadata:
             if _verified_spans(message.get("content"), metadata[COMPACTION_SPANS]) is not None:
                 continue
+            # Only compaction writes a ledger: one that no longer verifies marks the row, whatever its text.
             drop_compaction_spans(message)
-        if _row_key(message) not in unchanged:
+            mark_written(message)
+        elif _row_key(message) not in unchanged:
             mark_written(message)
 
 
@@ -366,6 +371,14 @@ def carrier_provenance(message: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     spans = _verified_spans(message.get("content"), metadata[COMPACTION_SPANS])
     if spans is None:
         return {"status": INVALID}
+    own_uid, own_row = message_uid_or_none(message), message.get("_row_id")
+    if own_uid is not None and type(own_row) is int and own_row > 0:
+        # The compressor folded the todo snapshot into a row it holds before its first write (a preflight
+        # compaction): the text is this message's own, stored in this row. Never for a restated request,
+        # whose own row is a copy, not the source.
+        spans = [Span(span.kind, span.text, {**span.origin, "row_id": own_row}) if (
+            span.kind == PRIOR_TAIL and span.origin and span.origin.get("row_id") is None
+            and span.origin.get("message_uid") == own_uid) else span for span in spans]
     complete = all(span.kind in SYNTHETIC_KINDS or _attributed(span) for span in spans)
     wire = []
     for span in spans:

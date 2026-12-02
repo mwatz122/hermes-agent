@@ -305,3 +305,28 @@ def test_the_raw_ledger_is_never_a_display_field():
 
     assert cp.without_ledger(carrier["display_metadata"]) == {"reactions": [{"emoji": "x"}]}
     assert cp.without_ledger({cp.COMPACTION_SPANS: {}}) is None
+
+
+def test_the_seal_marks_a_row_whose_ledger_no_longer_verifies_even_if_its_text_is_carried():
+    """No carrier text to fall back on: a person's row whose own-text ledger a merge left stale."""
+    stale = _human("ship it")
+    cp.stamp(stale, cp.row_spans(stale))
+    stale["content"] = "ship it\n\nand then stop the deploy"
+    original = copy.deepcopy(stale)
+
+    cp.seal_compaction([stale], [original])
+
+    assert not cp.has_ledger(stale) and cp.carrier_provenance(stale) == {"status": cp.ABSENT}
+
+
+def test_a_rows_own_text_without_a_recorded_id_reads_its_stored_row():
+    """A fold before the row's first write records no row id; the row's own stored id stands in, never a copy's."""
+    def folded(kind):
+        row = {"role": "user", "content": "ship it\n\n- todo", "message_uid": "uid-own", "_row_id": 9}
+        origin = {"message_uid": "uid-own", "row_id": None, "role": "user", "display_kind": None}
+        cp.stamp(row, (cp.Span(kind, "ship it", origin), cp.Span(cp.FRAME, "\n\n"), cp.Span(cp.TODO_SNAPSHOT, "- todo")))
+        return cp.carrier_provenance(row)
+
+    own = folded(cp.PRIOR_TAIL)
+    assert own["status"] == cp.COMPLETE and own["spans"][0]["origin"]["row_id"] == 9
+    assert folded(cp.RESTATED_REQUEST)["status"] == cp.INCOMPLETE
