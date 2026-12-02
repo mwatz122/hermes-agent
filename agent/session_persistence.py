@@ -10,9 +10,9 @@ from contextlib import nullcontext
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.context_compressor import (
-    COMPRESSED_SUMMARY_METADATA_KEY, _DB_PERSISTED_MARKER, ContextCompressor, _newest_checkpoint_carrier,
-    _strip_persistence_markers, drop_shadowed_checkpoints,
+    COMPRESSED_SUMMARY_METADATA_KEY, _DB_PERSISTED_MARKER, ContextCompressor, _strip_persistence_markers,
 )
+from agent.native_compaction import _newest_checkpoint_carrier, drop_shadowed_checkpoints
 from session_rules.turns import user_originated_turn_view, sanitize_context
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static
 

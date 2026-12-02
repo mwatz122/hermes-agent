@@ -54,7 +54,8 @@ from agent.model_metadata import (
 from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque_replay_items
 from agent.context_default_record import last_defaulted_context_length
 from agent.redact import redact_derived_text, redact_sensitive_text
-from session_rules import turns as _turns
+from agent.native_compaction import drop_shadowed_checkpoints
+from session_rules import compaction_provenance as _provenance, turns as _turns
 from session_rules.turns import carry_summary_into_replay_sidecars, drop_stale_api_content
 from persistence.core.errors import PersistenceError
 from tools.todo_tool import TODO_INJECTION_HEADER
@@ -443,56 +444,6 @@ def stamp_db_persisted_markers(messages: list[dict[str, Any]]) -> None:
     for msg in messages:
         if isinstance(msg, dict):
             msg[_DB_PERSISTED_MARKER] = True
-
-
-def _is_checkpoint_item(item: Any) -> bool:
-    return isinstance(item, dict) and item.get("type") == "compaction"
-
-
-def _newest_checkpoint_carrier(messages: list[dict[str, Any]], key: str) -> int:
-    """Index of the last assistant message carrying a ``type: "compaction"`` item under *key*, or -1.
-    Transcript-side mirror of ``native_compaction.prune_pre_checkpoint_items``' newest-run-wins rule:
-    the wire builder drops every checkpoint before the last one, so this is the only carrier whose
-    checkpoint can still reach a request."""
-    for i in range(len(messages) - 1, -1, -1):
-        msg = messages[i]
-        if not isinstance(msg, dict) or msg.get("role") != "assistant":
-            continue
-        items = msg.get(key)
-        if isinstance(items, list) and any(_is_checkpoint_item(item) for item in items):
-            return i
-    return -1
-
-
-def _set_sidecar(msg: dict[str, Any], key: str, kept: list[Any]) -> None:
-    """Filter items, never leave an empty sidecar behind."""
-    if kept:
-        msg[key] = kept
-    else:
-        msg.pop(key, None)
-
-
-def drop_shadowed_checkpoints(
-    messages: list[dict[str, Any]], key: str = "codex_reasoning_items", *, before: Optional[int] = None,
-) -> list[int]:
-    """Drop ``type: "compaction"`` items from every assistant row older than the newest carrier (rows at
-    index >= *before* are left alone). A checkpoint a newer carrier shadows has no reader on any wire:
-    ``prune_pre_checkpoint_items`` rebuilds each request around the newest checkpoint run and the replay
-    gate drops checkpoints wholesale once native compaction is ineligible. Non-checkpoint items stay.
-    In place; returns the indices rewritten."""
-    newest = _newest_checkpoint_carrier(messages, key)
-    stop = newest if before is None else min(newest, before)
-    rewritten: list[int] = []
-    for i in range(max(stop, 0)):
-        msg = messages[i]
-        if not isinstance(msg, dict) or msg.get("role") != "assistant":
-            continue
-        items = msg.get(key)
-        if not isinstance(items, list) or not any(_is_checkpoint_item(item) for item in items):
-            continue
-        _set_sidecar(msg, key, [item for item in items if not _is_checkpoint_item(item)])
-        rewritten.append(i)
-    return rewritten
 
 
 def _prune_stale_reasoning_replay(messages: list[dict[str, Any]]) -> int:
@@ -4395,6 +4346,7 @@ Write only the summary body. Do not include any preamble or prefix."""
                 prepend=True,
             )
         drop_stale_api_content(replay)
+        _provenance.stamp(replay, restated := _provenance.restatement(inflight, task_text))  # (#162479)
 
         # The replay is a replacement for the in-flight row, not an additional
         # occurrence of it. When the original survived in the protected head,
@@ -4445,11 +4397,12 @@ Write only the summary body. Do not include any preamble or prefix."""
             # header after its end marker lets _has_merged_inflight_replay
             # (used by _ensure_compressed_has_user_turn) see intent as present
             # instead of inserting a second copy of the same request.
-            restated = "\n\n" + _INFLIGHT_TASK_REPLAY_HEADER + "\n" + task_text
-            carrier["content"] = _append_text_to_content(carrier.get("content"), restated)
-            carry_summary_into_replay_sidecars(carrier, suffix=restated)
+            suffix, held = "\n\n" + _INFLIGHT_TASK_REPLAY_HEADER + "\n" + task_text, _provenance.row_spans(carrier)
+            carrier["content"] = _append_text_to_content(carrier.get("content"), suffix)
+            carry_summary_into_replay_sidecars(carrier, suffix=suffix)
             # The carrier absorbed a durable user turn: record its uid (merge witness).
             record_absorbed_message(carrier, inflight)
+            _provenance.stamp_restated_carrier(carrier, held, restated)
             return compressed
 
         compressed.append(replay)
@@ -4874,8 +4827,9 @@ Write only the summary body. Do not include any preamble or prefix."""
         self, msg: dict[str, Any], summary: str, summary_role: str, force_user_leading: bool,
     ) -> None:
         """Fold the summary into a carried tail row (in place) when no standalone role alternates."""
-        old_content = msg.get("content", "")
-        if force_user_leading and summary_role == "user":
+        old_content, carried = msg.get("content", ""), _provenance.row_spans(msg)  # its authors, before the fold
+        leading = force_user_leading and summary_role == "user"
+        if leading:
             # Anthropic/Bedrock: summary must lead the first visible message; the real request
             # follows the end marker.
             prefix, suffix = summary + "\n\n" + _SUMMARY_END_MARKER + "\n\n", ""
@@ -4887,6 +4841,7 @@ Write only the summary body. Do not include any preamble or prefix."""
             msg["content"] = _append_text_to_content(
                 _append_text_to_content(old_content, suffix, prepend=False), prefix, prepend=True,
             )
+        _provenance.stamp_merged(msg, carried, summary, leading=leading)  # who wrote which span (#162479)
         # Frontends use this to detect a summary-prefixed message.
         msg[COMPRESSED_SUMMARY_METADATA_KEY], msg[COMPRESSED_SUMMARY_HAS_USER_TURN_KEY] = True, bool(self._summary_has_user_turn)
         # The converters replay native sidecars instead of content: carry the added text into them.
@@ -5080,11 +5035,12 @@ Write only the summary body. Do not include any preamble or prefix."""
         if not merge_into_tail:
             # End marker stops weak models treating the quoted summary as fresh input (#11475) or
             # regurgitating it (#33256).
-            compressed.append({
+            compressed.append(standalone := {
                 "role": summary_role, "content": summary + "\n\n" + _SUMMARY_END_MARKER,
                 COMPRESSED_SUMMARY_METADATA_KEY: True,
                 COMPRESSED_SUMMARY_HAS_USER_TURN_KEY: bool(self._summary_has_user_turn),
             })
+            _provenance.stamp_standalone(standalone, summary)
         # Default carrier is tail[0]: an exempt row absorbs the summary invisibly. The forced repair
         # path needs a non-empty role=user row, so it targets the template-visible row.
         merge_target_idx = first_tail_visible_idx if force_user_leading and first_tail_visible_idx is not None else 0

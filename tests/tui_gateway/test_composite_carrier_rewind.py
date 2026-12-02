@@ -381,7 +381,8 @@ def test_history_projection_unwraps_composite_and_hides_sole_handoff():
     assert server._history_to_messages(
         [composite, {"role": "user", "content": "newer ask", "_row_id": 9}]
     ) == [
-        {"role": "user", "text": "REAL ASK", "row_id": 7},
+        # A carrier the compressor wrote no span ledger for proves nothing about who wrote it (#162479).
+        {"role": "user", "text": "REAL ASK", "row_id": 7, "compaction_provenance": {"status": "absent"}},
         {"role": "user", "text": "newer ask", "row_id": 9},
     ]
     assert server._history_to_messages([sole_handoff]) == []
