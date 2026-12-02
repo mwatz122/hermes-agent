@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Tuple
 
 from session_rules.compaction_provenance import mark_written
-from session_rules.turns import drop_compaction_spans
+from session_rules.turns import drop_compaction_spans, record_absorbed_message
 
 #: Recent exchanges preserved verbatim when ``/compress here`` has no explicit count.
 DEFAULT_KEEP_LAST = 2
@@ -187,6 +187,7 @@ def rejoin_compressed_head_and_tail(
             # The fold rewrites a sealed row after the commit seal: never a ledger it no longer matches,
             # never an ordinary row holding text compaction joined (#162479).
             drop_compaction_spans(head[-1])
+            record_absorbed_message(head[-1], first)  # the kept turn's uid, so no later fold credits it to this row
             mark_written(head[-1])
             rest = rest[1:]
         else:

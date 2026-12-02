@@ -157,6 +157,11 @@ def _verified_spans(content: Any, ledger: Any) -> Optional[list[Span]]:
     return spans if offset == len(content) else None
 
 
+def _marked_written(message: Mapping[str, Any]) -> bool:
+    metadata = message.get("display_metadata")
+    return isinstance(metadata, Mapping) and metadata.get(COMPACTION_WRITTEN) is True
+
+
 def _folded(message: Mapping[str, Any]) -> bool:
     """A row other rows were merged into: its text is several rows', its identity only the survivor's."""
     return bool(message.get(ABSORBED_MESSAGE_UIDS) or message.get("_absorbed_row_ids") or message.get(MERGED_TURN_PREFIX))
@@ -175,7 +180,8 @@ def row_spans(message: Mapping[str, Any], kind: str = PRIOR_TAIL) -> Optional[tu
     if proven is not None:
         return tuple(proven)
     # A todo snapshot folded into a person's row has no record of its own: never credit it to the person.
-    if is_compaction_summary_message(message) or _folded(message) or TODO_INJECTION_HEADER in content:
+    if (is_compaction_summary_message(message) or _folded(message) or TODO_INJECTION_HEADER in content
+            or _marked_written(message) or _is_synthetic_compression_user_turn(message)):
         return (Span(UNATTRIBUTED, content),)
     origin = origin_of(message)
     if origin["role"] is None:
@@ -346,8 +352,9 @@ def imported_display_metadata(metadata: Any) -> Any:
 
 
 def _attributed(span: Span) -> bool:
-    origin = span.origin or {}
-    return span.kind in ATTRIBUTED_KINDS and origin.get("message_uid") is not None and origin.get("row_id") is not None
+    # The logical message's durable uid names the source; a stored row id is only reported when the producer held
+    # one (a gateway replay or an unflushed turn holds none).
+    return span.kind in ATTRIBUTED_KINDS and (span.origin or {}).get("message_uid") is not None
 
 
 def carrier_provenance(message: Mapping[str, Any]) -> Optional[dict[str, Any]]:
@@ -371,14 +378,6 @@ def carrier_provenance(message: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     spans = _verified_spans(message.get("content"), metadata[COMPACTION_SPANS])
     if spans is None:
         return {"status": INVALID}
-    own_uid, own_row = message_uid_or_none(message), message.get("_row_id")
-    if own_uid is not None and type(own_row) is int and own_row > 0:
-        # The compressor folded the todo snapshot into a row it holds before its first write (a preflight
-        # compaction): the text is this message's own, stored in this row. Never for a restated request,
-        # whose own row is a copy, not the source.
-        spans = [Span(span.kind, span.text, {**span.origin, "row_id": own_row}) if (
-            span.kind == PRIOR_TAIL and span.origin and span.origin.get("row_id") is None
-            and span.origin.get("message_uid") == own_uid) else span for span in spans]
     complete = all(span.kind in SYNTHETIC_KINDS or _attributed(span) for span in spans)
     wire = []
     for span in spans:

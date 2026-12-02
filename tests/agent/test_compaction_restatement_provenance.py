@@ -212,3 +212,19 @@ def test_the_compress_here_seam_never_leaves_an_ordinary_row():
 
     (row,) = [row for row in server._history_to_messages(joined) if "stop the deploy" in (row.get("text") or "")]
     assert row["compaction_provenance"] == {"status": "absent"}
+
+
+def test_a_placeholder_the_next_compaction_folds_its_summary_into_is_never_a_persons():
+    """The commit marks the placeholder; a later carrier merged into it must not credit it to a person."""
+    from tui_gateway import server
+    compressed = [{"role": "system", "content": "system"}, _stamped_carrier(), {"role": "assistant", "content": "done"}]
+    _after_pipeline(compressed, [{"role": "system", "content": "system"}], todos=False)
+    placeholder = compressed[-1]
+    placeholder["message_uid"], placeholder["_row_id"] = "uid-placeholder", 9
+
+    _make_compressor()._merge_summary_into_tail_row(placeholder, f"{SUMMARY_PREFIX}\n## Goal\nnext", "user", False)
+
+    (row,) = [row for row in server._history_to_messages([placeholder]) if row["role"] == "user"]
+    assert row["compaction_provenance"]["status"] == "incomplete"
+    assert [span["kind"] for span in row["compaction_provenance"]["spans"] if span["kind"] not in ("frame", "summary")] == [
+        "unattributed"]

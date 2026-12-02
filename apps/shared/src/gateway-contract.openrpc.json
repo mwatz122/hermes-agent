@@ -13319,7 +13319,7 @@
       },
       "CompactionProvenance": {
         "additionalProperties": false,
-        "description": "``session_rules.compaction_provenance.carrier_provenance``: compaction's own account of a row it\nwrote or rewrote (a summary carrier, a restatement, an anchor or a todo snapshot), verified against the\nstored text when read. Only ``complete`` attributes every span (each copied span names its source\nrow's uid and id). ``incomplete``: a span is unattributed or lacks its source row. ``absent``: such\na row with no account (older rows, one compaction could not stamp, text that merely looks like a\ncarrier or opens with a pasted restatement header). ``invalid``: the account is malformed or no\nlonger matches the stored text. ``truncated``: the row was cut to fit a page. Treat anything but\n``complete`` as unknown authorship; a row without this field is an ordinary row.",
+        "description": "``session_rules.compaction_provenance.carrier_provenance``: compaction's own account of a row it\nwrote or rewrote (a summary carrier, a restatement, an anchor or a todo snapshot), verified against the\nstored text when read. Only ``complete`` attributes every span (each copied span names its source\nmessage's uid). ``incomplete``: a span is unattributed or lacks its source uid. ``absent``: such\na row with no account (older rows, one compaction could not stamp, text that merely looks like a\ncarrier or opens with a pasted restatement header). ``invalid``: the account is malformed or no\nlonger matches the stored text. ``truncated``: the row was cut to fit a page. Treat anything but\n``complete`` as unknown authorship; a row without this field is an ordinary row.",
         "properties": {
           "status": {
             "enum": [

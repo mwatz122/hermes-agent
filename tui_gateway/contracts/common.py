@@ -171,10 +171,11 @@ class ToolLabel(Payload):
 class CompactionSpanOrigin(Payload):
     """The stored row a carrier span's text was copied from, as the compressor held it."""
 
-    # The logical message's durable id (``messages.message_uid``), null when the row never had one.
+    # The logical message's durable id (``messages.message_uid``): what ``complete`` requires; null when
+    # the row never had one.
     message_uid: str | None
     # The stored row the text was copied from (an archived copy keeps the message's text), null when
-    # the compressor did not hold it.
+    # the compressor did not hold it (a messaging-gateway replay or a not yet stored turn).
     row_id: int | None
     role: Literal['user', 'assistant', 'tool', 'system']
     display_kind: str | None
@@ -198,7 +199,7 @@ class CompactionProvenance(Payload):
     """``session_rules.compaction_provenance.carrier_provenance``: compaction's own account of a row it
     wrote or rewrote (a summary carrier, a restatement, an anchor or a todo snapshot), verified against the
     stored text when read. Only ``complete`` attributes every span (each copied span names its source
-    row's uid and id). ``incomplete``: a span is unattributed or lacks its source row. ``absent``: such
+    message's uid). ``incomplete``: a span is unattributed or lacks its source uid. ``absent``: such
     a row with no account (older rows, one compaction could not stamp, text that merely looks like a
     carrier or opens with a pasted restatement header). ``invalid``: the account is malformed or no
     longer matches the stored text. ``truncated``: the row was cut to fit a page. Treat anything but

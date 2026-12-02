@@ -153,10 +153,13 @@ def test_a_todo_snapshot_row_stored_before_ledgers_reads_absent():
     assert cp.carrier_provenance({"role": "user", "content": f"{TODO_INJECTION_HEADER}\n- ship"}) == {"status": cp.ABSENT}
 
 
-def test_a_source_row_without_a_stored_id_is_incomplete():
-    carrier = _carrier_restating({"role": "user", "content": "do the thing", "message_uid": "uid-unflushed"})
+def test_the_source_message_uid_is_what_complete_requires():
+    """A gateway replay or an unflushed turn holds no stored row id: the durable uid still names the source."""
+    no_row = cp.carrier_provenance(_carrier_restating({"role": "user", "content": "do it", "message_uid": "uid-unflushed"}))
+    no_uid = cp.carrier_provenance(_carrier_restating({"role": "user", "content": "do it", "_row_id": 4}))
 
-    assert cp.carrier_provenance(carrier)["status"] == cp.INCOMPLETE
+    assert no_row["status"] == cp.COMPLETE and no_row["spans"][-1]["origin"]["row_id"] is None
+    assert no_uid["status"] == cp.INCOMPLETE
 
 
 def test_an_unstamped_restatement_row_never_credits_its_own_row_id():
@@ -319,14 +322,24 @@ def test_the_seal_marks_a_row_whose_ledger_no_longer_verifies_even_if_its_text_i
     assert not cp.has_ledger(stale) and cp.carrier_provenance(stale) == {"status": cp.ABSENT}
 
 
-def test_a_rows_own_text_without_a_recorded_id_reads_its_stored_row():
-    """A fold before the row's first write records no row id; the row's own stored id stands in, never a copy's."""
-    def folded(kind):
-        row = {"role": "user", "content": "ship it\n\n- todo", "message_uid": "uid-own", "_row_id": 9}
-        origin = {"message_uid": "uid-own", "row_id": None, "role": "user", "display_kind": None}
-        cp.stamp(row, (cp.Span(kind, "ship it", origin), cp.Span(cp.FRAME, "\n\n"), cp.Span(cp.TODO_SNAPSHOT, "- todo")))
-        return cp.carrier_provenance(row)
+@pytest.mark.parametrize("row", [
+    pytest.param({"role": "user", "content": "Continue from the compressed conversation context above.",
+                  "message_uid": "uid-p", "display_metadata": {cp.COMPACTION_WRITTEN: True}}, id="marked"),
+    pytest.param({"role": "user", "content": "check the logs\n\nstop the deploy", "message_uid": "uid-h",
+                  "_absorbed_message_uids": ["uid-t"], "display_metadata": {cp.COMPACTION_WRITTEN: True}}, id="seam"),
+])
+def test_a_row_compaction_marked_is_never_credited_to_a_person_when_embedded_again(row):
+    """The next compaction folds its summary into the marked row or copies it as the anchor."""
+    assert cp.row_spans(row) == (cp.Span(cp.UNATTRIBUTED, row["content"]),)
+    assert cp.restated_request(row, row["content"]).kind == cp.UNATTRIBUTED
 
-    own = folded(cp.PRIOR_TAIL)
-    assert own["status"] == cp.COMPLETE and own["spans"][0]["origin"]["row_id"] == 9
-    assert folded(cp.RESTATED_REQUEST)["status"] == cp.INCOMPLETE
+
+def test_the_gateway_replay_carries_the_mark_so_the_next_seal_keeps_it():
+    from agent.message_metadata import replay_metadata_fields
+    marked = {"role": "user", "content": "stop the deploy", "message_uid": "uid-s",
+              "display_metadata": {cp.COMPACTION_WRITTEN: True}}
+    replayed = {"role": "user", "content": "stop the deploy", "message_uid": "uid-s", **replay_metadata_fields(marked)}
+
+    cp.seal_compaction([replayed], [dict(replayed)])
+
+    assert cp.carrier_provenance(replayed) == {"status": cp.ABSENT}
