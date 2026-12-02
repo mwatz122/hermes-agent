@@ -431,6 +431,10 @@ INFLIGHT_TASK_RESTATEMENT = "compaction_inflight_task_restatement"
 # The compressor's per-span provenance ledger (``session_rules.compaction_provenance``); a rewrite of a
 # row's content drops it rather than leave one that no longer describes the text.
 COMPACTION_SPANS = "compaction_spans"
+# The stored row's ``display_kind`` on a messaging-gateway replay dict, kept aside so turn and compaction logic see
+# the replay as they always have (``display_kind`` is left out there). Only compaction provenance reads it; nothing
+# writes it to the store. Persistence-only.
+STORED_DISPLAY_KIND = "_stored_display_kind"
 
 
 def drop_compaction_spans(msg: MutableMapping[str, Any]) -> None:

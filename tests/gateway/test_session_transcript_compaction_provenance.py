@@ -251,11 +251,9 @@ async def test_the_ledger_survives_the_store_and_gateway_replay(tmp_path, monkey
         await owner.close()
 
 
-def test_gateway_replay_keeps_a_notifications_type_for_provenance_without_changing_what_compaction_sees():
-    """The gateway's history rebuild drops ``display_kind`` (turn and compaction logic depend on that view), so a
-    heartbeat or goal prompt's copy would name an untyped person as author. The replay keeps the stored type
-    aside: provenance and a re-insert see it, the agent's own view is the same as before (and compaction's mark
-    rides along)."""
+def test_gateway_replay_names_a_notifications_type_without_changing_what_compaction_sees_or_stores():
+    """The gateway's history rebuild leaves ``display_kind`` out (turn and compaction logic depend on that view),
+    so a heartbeat's copy would name an untyped person. The replay keeps the type aside for provenance only."""
     from gateway.run import _build_gateway_agent_history
     from persistence.conversation.messages import NewMessage
     from session_rules import compaction_provenance as cp
@@ -275,6 +273,35 @@ def test_gateway_replay_keeps_a_notifications_type_for_provenance_without_changi
     assert 'display_kind' not in notification  # what turn and compaction logic see is unchanged
     (span,) = cp.row_spans(notification)
     assert span.origin['display_kind'] == 'internal_notification'  # automation, never an untyped person row
-    assert NewMessage.from_live(notification).display_kind == 'internal_notification'  # a re-insert keeps it
+    assert NewMessage.from_live(notification).display_kind is None  # the store writes what it always wrote
     cp.seal_compaction([marked], [dict(marked)])
     assert cp.carrier_provenance(marked) == {'status': 'absent'}
+
+
+def test_a_stop_merged_into_an_unanswered_heartbeat_is_stored_visible_and_never_reads_as_automation_or_a_person():
+    """The person interrupts an unanswered heartbeat turn: the pre-call repair merges the two rows. The merged row
+    keeps the store's untyped, visible shape and the commit seal marks it: unknown, never typed as automation."""
+    from gateway.run import _build_gateway_agent_history
+    from persistence.conversation.messages import NewMessage
+    from session_rules import compaction_provenance as cp
+    from session_rules.turns import _merge_consecutive_users
+    history = [
+        {'role': 'user', 'content': 'ship it', 'message_uid': 'uid-person'},
+        {'role': 'assistant', 'content': 'shipped'},
+        {'role': 'user', 'content': '[heartbeat] check the build', 'message_uid': 'uid-tick', 'display_kind': 'hidden'},
+        {'role': 'user', 'content': 'STOP. Do not run the migration.', 'message_uid': 'uid-stop'},
+        {'role': 'user', 'content': 'and fix the docs', 'message_uid': 'uid-steer', 'display_kind': 'steer'},
+    ]
+    replay, _ = _build_gateway_agent_history(history[:4])
+    originals = [dict(row) for row in replay]
+
+    merged, repairs = _merge_consecutive_users(replay)
+    cp.seal_compaction(merged, originals)
+
+    assert repairs == 1
+    row = merged[-1]
+    assert 'STOP' in row['content'] and NewMessage.from_live(row).display_kind is None
+    assert cp.carrier_provenance(row) == {'status': 'absent'}
+    (steer,), _ = _build_gateway_agent_history(history[4:])
+    cp.seal_compaction([steer], [dict(steer)])
+    assert cp.carrier_provenance(steer) is None  # a steer is the person's own input: an ordinary row
