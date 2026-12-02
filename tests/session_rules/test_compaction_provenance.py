@@ -132,6 +132,27 @@ def test_a_consecutive_user_merge_drops_a_ledger_it_invalidates():
     assert cp.carrier_provenance(merged) == {"status": cp.ABSENT}
 
 
+def test_the_commit_seal_marks_every_row_compaction_rewrote_and_leaves_carried_rows_alone():
+    person = _human("keep going")
+    stale = _carrier_restating(_human("ship it"))
+    stale["content"] = stale["content"][:-2]  # a rewrite after the stamp (salvage cutting the text, say)
+    new_row = {"role": "user", "content": "Continue from the compressed conversation context above."}
+    compacted = [dict(person), stale, new_row, _carrier_restating(_human("ok"))]
+
+    cp.seal_compaction(compacted, [person])
+
+    assert cp.carrier_provenance(compacted[0]) is None  # carried unchanged: an ordinary row
+    assert not cp.has_ledger(stale) and cp.carrier_provenance(stale) == {"status": cp.ABSENT}
+    assert cp.carrier_provenance(new_row) == {"status": cp.ABSENT}
+    assert cp.carrier_provenance(compacted[3])["status"] == cp.COMPLETE
+
+
+def test_a_todo_snapshot_row_stored_before_ledgers_reads_absent():
+    from session_rules.turns import TODO_INJECTION_HEADER
+
+    assert cp.carrier_provenance({"role": "user", "content": f"{TODO_INJECTION_HEADER}\n- ship"}) == {"status": cp.ABSENT}
+
+
 def test_a_source_row_without_a_stored_id_is_incomplete():
     carrier = _carrier_restating({"role": "user", "content": "do the thing", "message_uid": "uid-unflushed"})
 

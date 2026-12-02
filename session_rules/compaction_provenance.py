@@ -39,6 +39,7 @@ from session_rules.turns import (
     _MERGED_SUMMARY_DELIMITER,
     _SUMMARY_END_MARKER,
     TODO_INJECTION_HEADER,
+    _is_synthetic_compression_user_turn,
     drop_compaction_spans,
     is_compaction_summary_message,
     message_uid_or_none,
@@ -49,9 +50,9 @@ from session_rules.turns import (
 # The ledger rides in ``display_metadata[COMPACTION_SPANS]``: persisted with the row, never sent to a model
 # (``display_metadata`` is persistence-only) and stripped from every display projection.
 LEDGER_VERSION = 1
-# Set on a row compaction wrote around a copy of a person's earlier ask (``_merge_anchor_into_user_message``):
-# without a verified ledger it reads ``absent``, never as an ordinary row.
-COMPACTION_ANCHOR = "compaction_anchor"
+# Set on every row compaction wrote or rewrote without a ledger that verifies (:func:`seal_compaction`, and the
+# anchor merge, whose ledger a later consecutive-user merge may drop): it reads ``absent``, never as an ordinary row.
+COMPACTION_WRITTEN = "compaction_written"
 
 # Text compaction wrote: the summary, its fixed framing, the in-flight restatement header, the todo snapshot.
 SUMMARY = "summary"
@@ -276,8 +277,43 @@ def stamp_anchor_merge(target: MutableMapping[str, Any], anchor: Mapping[str, An
     text = anchor.get("content")
     if held is not None and isinstance(text, str) and text:
         stamp(target, (restated_request(anchor, text), Span(FRAME, "\n\n"), *held))
-    metadata = target.get("display_metadata")
-    target["display_metadata"] = {**(metadata if isinstance(metadata, Mapping) else {}), COMPACTION_ANCHOR: True}
+    mark_written(target)
+
+
+def mark_written(message: MutableMapping[str, Any]) -> None:
+    metadata = message.get("display_metadata")
+    if metadata is None or isinstance(metadata, Mapping):
+        message["display_metadata"] = {**(metadata or {}), COMPACTION_WRITTEN: True}
+
+
+def stamp_trimmed(message: MutableMapping[str, Any], held: Optional[tuple[Span, ...]]) -> None:
+    """Re-stamp a ledgered row (*held*: its spans before) whose trailing synthetic spans were cut off its text."""
+    spans, content = list(held or ()), message.get("content")
+    while spans and "".join(span.text for span in spans) != content and spans[-1].kind in SYNTHETIC_KINDS:
+        spans.pop()
+    if spans and "".join(span.text for span in spans) == content:
+        stamp(message, spans)
+
+
+def _row_key(message: Mapping[str, Any]) -> tuple:
+    return message_uid_or_none(message), message.get("role"), json.dumps(message.get("content"), sort_keys=True, default=str)
+
+
+def seal_compaction(compacted: list, originals: list) -> None:
+    """At the commit boundary: every user or assistant row of *compacted* that compaction wrote or rewrote and
+    can't vouch for (no ledger that verifies) is marked :data:`COMPACTION_WRITTEN`, its stale ledger dropped. A
+    row carried unchanged from *originals* is left alone. Whatever path wrote a row, none reads as a person's."""
+    unchanged = {_row_key(m) for m in originals if isinstance(m, Mapping) and m.get("role") in ("user", "assistant")}
+    for message in compacted:
+        if not isinstance(message, MutableMapping) or message.get("role") not in ("user", "assistant"):
+            continue
+        metadata = message.get("display_metadata")
+        if isinstance(metadata, Mapping) and COMPACTION_SPANS in metadata:
+            if _verified_spans(message.get("content"), metadata[COMPACTION_SPANS]) is not None:
+                continue
+            drop_compaction_spans(message)
+        if _row_key(message) not in unchanged:
+            mark_written(message)
 
 
 def without_ledger(metadata: Any) -> Any:
@@ -322,8 +358,10 @@ def carrier_provenance(message: Mapping[str, Any]) -> Optional[dict[str, Any]]:
         return None
     metadata = message.get("display_metadata")
     if not (isinstance(metadata, Mapping) and COMPACTION_SPANS in metadata):
-        compaction_written = (isinstance(metadata, Mapping) and metadata.get(COMPACTION_ANCHOR) is True) or (
-            is_compaction_summary_message(message) or restates_inflight_request(message))
+        compaction_written = (isinstance(metadata, Mapping) and metadata.get(COMPACTION_WRITTEN) is True) or (
+            is_compaction_summary_message(message) or restates_inflight_request(message)
+            # rows stored before ledgers (a todo snapshot, the continuation placeholder), known by content
+            or _is_synthetic_compression_user_turn(message))
         return {"status": ABSENT} if compaction_written else None
     spans = _verified_spans(message.get("content"), metadata[COMPACTION_SPANS])
     if spans is None:
@@ -343,8 +381,8 @@ def carrier_provenance(message: Mapping[str, Any]) -> Optional[dict[str, Any]]:
 __all__ = [
     "ABSENT",
     "ATTRIBUTED_KINDS",
-    "COMPACTION_ANCHOR",
     "COMPACTION_SPANS",
+    "COMPACTION_WRITTEN",
     "COMPLETE",
     "FRAME",
     "INCOMPLETE",
@@ -362,15 +400,18 @@ __all__ = [
     "carrier_provenance",
     "has_ledger",
     "imported_display_metadata",
+    "mark_written",
     "origin_of",
     "restated_request",
     "restatement",
     "row_spans",
+    "seal_compaction",
     "stamp",
     "stamp_anchor_merge",
     "stamp_merged",
     "stamp_restated_carrier",
     "stamp_standalone",
     "stamp_todo_fold",
+    "stamp_trimmed",
     "without_ledger",
 ]
