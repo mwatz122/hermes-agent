@@ -225,7 +225,9 @@ async def test_a_client_cannot_write_a_ledger_through_prompt_submit(tmp_path, mo
         reply = await _call(owner, 'prompt.submit', session_id=ref.session_id, text=_STOP,
                             display_metadata={'compaction_spans': {'v': 1, 'sha256': '', 'spans': []}})
 
-        assert 'error' in reply and 'result' not in reply, reply
+        # The params model forbids unknown keys: the refusal names the field, before any turn or write.
+        assert 'result' not in reply, reply
+        assert reply['error']['data'] == {'reason': 'invalid_params', 'fields': ['display_metadata']}, reply
         assert not any('compaction_spans' in (m.get('display_metadata') or {}) for m in _loaded(db, target))
         await owner.close()
 

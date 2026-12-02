@@ -101,6 +101,18 @@ def test_an_unattributed_embedded_carrier_makes_the_row_incomplete():
     assert verdict["spans"][0]["kind"] == cp.UNATTRIBUTED and "stop now" in verdict["spans"][0]["text"]
 
 
+_FOLDED = "do X\n\nstop"
+
+
+def test_a_row_other_rows_were_folded_into_is_never_credited_to_its_survivor():
+    """``_merge_consecutive_users`` keeps the first row's identity for text from several rows (a stop included)."""
+    folded = {**_human(_FOLDED), "_absorbed_message_uids": ["uid-stop"], "_merged_turn_prefix": "do X"}
+    carried = cp.row_spans(folded)
+
+    assert carried == (cp.Span(cp.UNATTRIBUTED, _FOLDED),)
+    assert cp.restated_request(folded, _FOLDED).kind == cp.UNATTRIBUTED
+
+
 def test_a_source_row_without_a_stored_id_is_incomplete():
     carrier = _carrier_restating({"role": "user", "content": "do the thing", "message_uid": "uid-unflushed"})
 
@@ -164,6 +176,8 @@ def _tamper(mutate):
     pytest.param(lambda ledger: ledger["spans"][0].update(len=True), id="bool-length"),
     pytest.param(lambda ledger: ledger["spans"][0].update(len=-1), id="negative-length"),
     pytest.param(lambda ledger: ledger["spans"][0].update(kind="human"), id="unknown-kind"),
+    pytest.param(lambda ledger: ledger["spans"][0].update(kind=["summary"]), id="list-kind"),
+    pytest.param(lambda ledger: ledger["spans"][-1]["origin"].update(role=["user"]), id="list-origin-role"),
     pytest.param(lambda ledger: ledger["spans"][0].update(origin={}), id="origin-on-synthetic"),
     pytest.param(lambda ledger: ledger["spans"][-1].pop("origin"), id="copied-without-origin"),
     pytest.param(lambda ledger: ledger["spans"][-1]["origin"].update(role="robot"), id="unknown-origin-role"),
@@ -214,6 +228,16 @@ def test_spans_that_are_not_the_content_are_never_stamped():
     cp.stamp(carrier, (cp.Span(cp.SUMMARY, _SUMMARY),))
 
     assert "display_metadata" not in carrier
+
+
+def test_an_import_drops_the_ledger_and_keeps_the_rest():
+    import json
+    forged = {cp.COMPACTION_SPANS: {"v": 1}, "reactions": [1]}
+
+    assert cp.imported_display_metadata(forged) == {"reactions": [1]}
+    assert json.loads(cp.imported_display_metadata(json.dumps(forged))) == {"reactions": [1]}
+    assert cp.imported_display_metadata(json.dumps({cp.COMPACTION_SPANS: {}})) is None
+    assert cp.imported_display_metadata("not json") == "not json"
 
 
 def test_the_raw_ledger_is_never_a_display_field():
