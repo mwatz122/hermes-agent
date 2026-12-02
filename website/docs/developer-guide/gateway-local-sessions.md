@@ -259,8 +259,9 @@ listener keeps working.
   carried unchanged stay ordinary rows. Every row the todo fold or the anchor writes into is marked
   too, as is the row `/compress here N` folds its kept tail onto, so a person's next message the
   pre-call repair folds into such a row reads `absent`: the row then holds both. The mark rides the
-  messaging gateway's history replay with the record, as does each row's `display_kind`, so the next
-  compaction keeps both and an origin names a notification's type. A few rewrites outside compaction
+  messaging gateway's history replay with the record, and the replay keeps each row's stored type
+  aside (not as `display_kind`, so turn and compaction logic see the replay as before): an origin names
+  a heartbeat or goal prompt as the notification it is, and a re-insert keeps its type. A few rewrites outside compaction
   leave a row `absent` or `invalid` rather than `complete` (the gateway's timestamp prefix on a marked
   row at replay, micro-compaction merging adjacent model-only user turns): they fail closed. These
   display rows carry only the verified verdict; the raw
