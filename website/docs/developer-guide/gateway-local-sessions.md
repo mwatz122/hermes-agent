@@ -241,8 +241,12 @@ listener keeps working.
   (an older carrier embedded with no record) or lacks its source row; `"absent"` for a carrier with no
   record (rows written before it, or text that merely looks like a carrier, such as a pasted
   header); `"invalid"` for a malformed record or text rewritten after it; `"truncated"` on a row cut
-  to fit a page. Only the compressor writes the record (no client verb accepts `display_metadata`);
-  these display rows carry only the verified verdict, never the raw record. A reader deciding who wrote a carrier's text, such
+  to fit a page. The digest proves only that the text is unchanged; the record is trusted because
+  only the compressor writes it: no client verb accepts `display_metadata`, and a session import
+  drops the record (an imported row reads `absent` or is no carrier). A row the compressor folded
+  from several rows is `unattributed`. These display rows carry only the verified verdict; the raw
+  `display_metadata.compaction_spans` that other surfaces return with stored rows (such as
+  `session.resume`'s `messages`) is unverified and is not provenance. A reader deciding who wrote a carrier's text, such
   as a supervisor honoring a person's stop, applies its own rules to each copied span's origin and
   treats anything but `complete` as unknown.
   A page holds at most `limit` (1-500, default 100) rows, compaction rows included, plus up to 64 tool

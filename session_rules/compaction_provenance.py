@@ -10,9 +10,10 @@ account of every span, bound to the exact text it describes.
 The ``ContextCompressor`` writes that account, the *ledger*, into the carrier's ``display_metadata``
 under :data:`COMPACTION_SPANS` at the moment it builds the text: an ordered list of spans that tiles the
 content exactly, each with its kind and, for content that came from another row, that row's
-``message_uid``, stored row id, role and display kind. A digest of the content binds the ledger to it.
-Only the producer writes the key (no client RPC accepts ``display_metadata``), and the ledger is only
-written for string content already in the form a stored read returns (sanitized, stripped), so the
+``message_uid``, stored row id, role and display kind. A digest of the content binds the ledger to it:
+it proves the text is unchanged, never who wrote the ledger. That comes from the write paths: only the
+producer writes the key (no client RPC accepts ``display_metadata``, and a session import drops it,
+:func:`imported_display_metadata`). The ledger is only written for string content already in the form a stored read returns (sanitized, stripped), so the
 stored row verifies against what every read loads.
 
 :func:`carrier_provenance` is the read side. It never trusts the ledger: any rewrite of the content
@@ -24,11 +25,14 @@ span's original role and display kind; anything short of ``complete`` must be tr
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass
 from typing import Any, Mapping, MutableMapping, Optional
 
 from session_rules.turns import (
+    ABSORBED_MESSAGE_UIDS,
     INFLIGHT_TASK_RESTATEMENT,
+    MERGED_TURN_PREFIX,
     _INFLIGHT_TASK_REPLAY_HEADER,
     _MERGED_PRIOR_CONTEXT_HEADER,
     _MERGED_SUMMARY_DELIMITER,
@@ -110,7 +114,7 @@ def _valid_origin(origin: Any) -> bool:
     uid, row_id, display_kind = origin["message_uid"], origin["row_id"], origin["display_kind"]
     return ((uid is None or (isinstance(uid, str) and uid != ""))
             and (row_id is None or (type(row_id) is int and row_id > 0))
-            and origin["role"] in _ROLES
+            and isinstance(origin["role"], str) and origin["role"] in _ROLES
             and (display_kind is None or (isinstance(display_kind, str) and display_kind != "")))
 
 
@@ -124,7 +128,7 @@ def _verified_spans(content: Any, ledger: Any) -> Optional[list[Span]]:
         return None
     spans, offset = [], 0
     for raw in raw_spans:
-        if not isinstance(raw, Mapping) or raw.get("kind") not in _KINDS:
+        if not isinstance(raw, Mapping) or not isinstance(raw.get("kind"), str) or raw["kind"] not in _KINDS:
             return None
         kind, length = raw["kind"], raw.get("len")
         if type(length) is not int or length < 0:
@@ -139,6 +143,11 @@ def _verified_spans(content: Any, ledger: Any) -> Optional[list[Span]]:
     return spans if offset == len(content) else None
 
 
+def _folded(message: Mapping[str, Any]) -> bool:
+    """A row other rows were merged into: its text is several rows', its identity only the survivor's."""
+    return bool(message.get(ABSORBED_MESSAGE_UIDS) or message.get("_absorbed_row_ids") or message.get(MERGED_TURN_PREFIX))
+
+
 def row_spans(message: Mapping[str, Any], kind: str = PRIOR_TAIL) -> Optional[tuple[Span, ...]]:
     """*message*'s current content as spans for embedding in a carrier; None when it is not plain text.
 
@@ -151,7 +160,7 @@ def row_spans(message: Mapping[str, Any], kind: str = PRIOR_TAIL) -> Optional[tu
     proven = _verified_spans(content, _ledger(message.get("display_metadata")))
     if proven is not None:
         return tuple(proven)
-    if is_compaction_summary_message(message):
+    if is_compaction_summary_message(message) or _folded(message):
         return (Span(UNATTRIBUTED, content),)
     origin = origin_of(message)
     if origin["role"] is None:
@@ -244,6 +253,23 @@ def without_ledger(metadata: Any) -> Any:
     if isinstance(metadata, Mapping) and COMPACTION_SPANS in metadata:
         return {key: value for key, value in metadata.items() if key != COMPACTION_SPANS} or None
     return metadata
+
+
+def imported_display_metadata(metadata: Any) -> Any:
+    """An imported row's ``display_metadata`` (a dict or its JSON text) without a ledger.
+
+    The digest proves only that a ledger matches its text, not who wrote it, and an import is written
+    by whoever made the payload (with another store's row ids besides): imported rows never carry one."""
+    if isinstance(metadata, str):
+        try:
+            decoded = json.loads(metadata)
+        except ValueError:
+            return metadata  # unreadable metadata is no ledger: every read ignores it
+        if not (isinstance(decoded, Mapping) and COMPACTION_SPANS in decoded):
+            return metadata
+        rest = without_ledger(decoded)
+        return None if rest is None else json.dumps(rest)
+    return without_ledger(metadata)
 
 
 def _attributed(span: Span) -> bool:
