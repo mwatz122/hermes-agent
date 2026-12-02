@@ -39,6 +39,7 @@ from session_rules.turns import (
     _SUMMARY_END_MARKER,
     is_compaction_summary_message,
     message_uid_or_none,
+    restates_inflight_request,
     sanitize_context,
 )
 
@@ -105,7 +106,7 @@ def origin_of(message: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "message_uid": message_uid_or_none(message),
         "row_id": row_id if type(row_id) is int and row_id > 0 else None,
-        "role": message.get("role") if message.get("role") in _ROLES else None,
+        "role": message["role"] if isinstance(message.get("role"), str) and message["role"] in _ROLES else None,
         "display_kind": display_kind if isinstance(display_kind, str) and display_kind else None,
     }
 
@@ -210,6 +211,8 @@ def stamp(message: MutableMapping[str, Any], spans: Optional[tuple[Span, ...] | 
     form and the spans fit a read's limit; otherwise any ledger the message carried is dropped, so the row
     reads ``absent``. Never raises: a compaction must not fail over its provenance."""
     metadata = message.get("display_metadata")
+    if metadata is not None and not isinstance(metadata, Mapping):
+        return  # never overwrite metadata this cannot merge into; a ledger is only ever read from a dict
     content = message.get("content")
     if (spans and len(spans) <= _MAX_SPANS and isinstance(content, str)
             and "".join(span.text for span in spans) == content and _loaded_form(content)):
@@ -287,14 +290,15 @@ def _attributed(span: Span) -> bool:
 def carrier_provenance(message: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     """The verified provenance of a stored row, for a transcript projection; None for an ordinary row.
 
-    A row is reported when it holds a ledger or reads as a compaction carrier (by flag or content).
-    ``{"status": "absent"}``: a carrier with no ledger. ``{"status": "invalid"}``: a ledger that is
+    A row is reported when it holds a ledger, reads as a compaction carrier (by flag or content) or as the
+    compressor's restatement of an unfinished request. ``{"status": "absent"}``: such a row with no ledger
+    (one the compressor could not stamp is never shown as an ordinary row). ``{"status": "invalid"}``: a ledger that is
     malformed or no longer describes the content. ``complete``/``incomplete`` add ``spans``, each
     ``{kind, length}`` plus, for copied or unattributed text, its ``text`` and (copied) its ``origin``;
     ``incomplete`` when any span is unattributed or lacks its source row's uid or stored id."""
     metadata = message.get("display_metadata")
     if not (isinstance(metadata, Mapping) and COMPACTION_SPANS in metadata):
-        return {"status": ABSENT} if is_compaction_summary_message(message) else None
+        return {"status": ABSENT} if is_compaction_summary_message(message) or restates_inflight_request(message) else None
     spans = _verified_spans(message.get("content"), metadata[COMPACTION_SPANS])
     if spans is None:
         return {"status": INVALID}
