@@ -13319,7 +13319,7 @@
       },
       "CompactionProvenance": {
         "additionalProperties": false,
-        "description": "``session_rules.compaction_provenance.carrier_provenance``: the compressor's own account of a\ncompaction carrier (or restatement) row, verified against the stored text when read. Only\n``complete`` attributes every span (each copied span names its source row's uid and id).\n``incomplete``: a span is unattributed or lacks its source row. ``absent``: a carrier with no\naccount (older rows, layouts the compressor does not attribute). ``invalid``: the account is\nmalformed or no longer matches the stored text. ``truncated``: the row was cut to fit a page.\nTreat anything but ``complete`` as unknown authorship.",
+        "description": "``session_rules.compaction_provenance.carrier_provenance``: compaction's own account of a row it\nwrote (a summary carrier, a restatement, an anchor row or a todo snapshot), verified against the\nstored text when read. Only ``complete`` attributes every span (each copied span names its source\nrow's uid and id). ``incomplete``: a span is unattributed or lacks its source row. ``absent``: such\na row with no account (older rows, one compaction could not stamp, text that merely looks like a\ncarrier or opens with a pasted restatement header). ``invalid``: the account is malformed or no\nlonger matches the stored text. ``truncated``: the row was cut to fit a page. Treat anything but\n``complete`` as unknown authorship; a row without this field is an ordinary row.",
         "properties": {
           "status": {
             "enum": [
@@ -13356,13 +13356,14 @@
       },
       "CompactionSpan": {
         "additionalProperties": false,
-        "description": "One run of a carrier's stored text, in order; the runs tile it exactly. ``summary``, ``frame``\nand ``restatement_header`` are text the compressor wrote (no ``text`` on the wire); ``prior_tail``\n(a carried row's content) and ``restated_request`` (an unfinished request restated after the\nhandoff) were copied from ``origin``; ``unattributed`` text was embedded with no known source.",
+        "description": "One run of a compaction-written row's stored text, in order; the runs tile it exactly.\n``summary``, ``frame``, ``restatement_header`` and ``todo_snapshot`` are text compaction wrote (no\n``text`` on the wire); ``prior_tail`` (a carried row's content) and ``restated_request`` (a\nperson's earlier ask restated after the handoff) were copied from ``origin``; ``unattributed``\ntext was embedded with no known source.",
         "properties": {
           "kind": {
             "enum": [
               "summary",
               "frame",
               "restatement_header",
+              "todo_snapshot",
               "prior_tail",
               "restated_request",
               "unattributed"

@@ -181,25 +181,28 @@ class CompactionSpanOrigin(Payload):
 
 
 class CompactionSpan(Payload):
-    """One run of a carrier's stored text, in order; the runs tile it exactly. ``summary``, ``frame``
-    and ``restatement_header`` are text the compressor wrote (no ``text`` on the wire); ``prior_tail``
-    (a carried row's content) and ``restated_request`` (an unfinished request restated after the
-    handoff) were copied from ``origin``; ``unattributed`` text was embedded with no known source."""
+    """One run of a compaction-written row's stored text, in order; the runs tile it exactly.
+    ``summary``, ``frame``, ``restatement_header`` and ``todo_snapshot`` are text compaction wrote (no
+    ``text`` on the wire); ``prior_tail`` (a carried row's content) and ``restated_request`` (a
+    person's earlier ask restated after the handoff) were copied from ``origin``; ``unattributed``
+    text was embedded with no known source."""
 
-    kind: Literal['summary', 'frame', 'restatement_header', 'prior_tail', 'restated_request', 'unattributed']
+    kind: Literal['summary', 'frame', 'restatement_header', 'todo_snapshot', 'prior_tail', 'restated_request',
+                  'unattributed']
     length: int
     text: str | None = None
     origin: CompactionSpanOrigin | None = None
 
 
 class CompactionProvenance(Payload):
-    """``session_rules.compaction_provenance.carrier_provenance``: the compressor's own account of a
-    compaction carrier (or restatement) row, verified against the stored text when read. Only
-    ``complete`` attributes every span (each copied span names its source row's uid and id).
-    ``incomplete``: a span is unattributed or lacks its source row. ``absent``: a carrier with no
-    account (older rows, layouts the compressor does not attribute). ``invalid``: the account is
-    malformed or no longer matches the stored text. ``truncated``: the row was cut to fit a page.
-    Treat anything but ``complete`` as unknown authorship."""
+    """``session_rules.compaction_provenance.carrier_provenance``: compaction's own account of a row it
+    wrote (a summary carrier, a restatement, an anchor row or a todo snapshot), verified against the
+    stored text when read. Only ``complete`` attributes every span (each copied span names its source
+    row's uid and id). ``incomplete``: a span is unattributed or lacks its source row. ``absent``: such
+    a row with no account (older rows, one compaction could not stamp, text that merely looks like a
+    carrier or opens with a pasted restatement header). ``invalid``: the account is malformed or no
+    longer matches the stored text. ``truncated``: the row was cut to fit a page. Treat anything but
+    ``complete`` as unknown authorship; a row without this field is an ordinary row."""
 
     status: Literal['complete', 'incomplete', 'absent', 'invalid', 'truncated']
     spans: list[CompactionSpan] | None = None
@@ -224,8 +227,8 @@ class TranscriptMessage(OpenModel):
     args: dict[str, JsonValue] | None = None
     labels: list[ToolLabel] | None = None
     reasoning: str | None = None
-    # A row that holds or reads as a compaction carrier: which of its text the compressor wrote and
-    # which came from which stored row (``CompactionProvenance``).
+    # A row compaction wrote or that reads as one (carrier, restatement, anchor, todo snapshot): which
+    # of its text compaction wrote and which came from which stored row (``CompactionProvenance``).
     compaction_provenance: CompactionProvenance | None = None
 
 

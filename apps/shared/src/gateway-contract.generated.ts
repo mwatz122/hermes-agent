@@ -3341,14 +3341,14 @@ export interface ToolLabel {
 }
 /** Which surface one inner call of a bridged ``tool_call`` runs on. */
 export type ToolLabelKind = 'connector' | 'mcp' | 'tool'
-/** ``session_rules.compaction_provenance.carrier_provenance``: the compressor's own account of a compaction carrier (or restatement) row, verified against the stored text when read. Only ``complete`` attributes every span (each copied span names its source row's uid and id). ``incomplete``: a span is unattributed or lacks its source row. ``absent``: a carrier with no account (older rows, layouts the compressor does not attribute). ``invalid``: the account is malformed or no longer matches the stored text. ``truncated``: the row was cut to fit a page. Treat anything but ``complete`` as unknown authorship. */
+/** ``session_rules.compaction_provenance.carrier_provenance``: compaction's own account of a row it wrote (a summary carrier, a restatement, an anchor row or a todo snapshot), verified against the stored text when read. Only ``complete`` attributes every span (each copied span names its source row's uid and id). ``incomplete``: a span is unattributed or lacks its source row. ``absent``: such a row with no account (older rows, one compaction could not stamp, text that merely looks like a carrier or opens with a pasted restatement header). ``invalid``: the account is malformed or no longer matches the stored text. ``truncated``: the row was cut to fit a page. Treat anything but ``complete`` as unknown authorship; a row without this field is an ordinary row. */
 export interface CompactionProvenance {
   status: 'complete' | 'incomplete' | 'absent' | 'invalid' | 'truncated'
   spans?: CompactionSpan[] | null
 }
-/** One run of a carrier's stored text, in order; the runs tile it exactly. ``summary``, ``frame`` and ``restatement_header`` are text the compressor wrote (no ``text`` on the wire); ``prior_tail`` (a carried row's content) and ``restated_request`` (an unfinished request restated after the handoff) were copied from ``origin``; ``unattributed`` text was embedded with no known source. */
+/** One run of a compaction-written row's stored text, in order; the runs tile it exactly. ``summary``, ``frame``, ``restatement_header`` and ``todo_snapshot`` are text compaction wrote (no ``text`` on the wire); ``prior_tail`` (a carried row's content) and ``restated_request`` (a person's earlier ask restated after the handoff) were copied from ``origin``; ``unattributed`` text was embedded with no known source. */
 export interface CompactionSpan {
-  kind: 'summary' | 'frame' | 'restatement_header' | 'prior_tail' | 'restated_request' | 'unattributed'
+  kind: 'summary' | 'frame' | 'restatement_header' | 'todo_snapshot' | 'prior_tail' | 'restated_request' | 'unattributed'
   length: number
   text?: string | null
   origin?: CompactionSpanOrigin | null

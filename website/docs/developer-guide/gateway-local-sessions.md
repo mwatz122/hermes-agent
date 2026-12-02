@@ -230,10 +230,12 @@ listener keeps working.
   re-wraps or unwraps a summary carrier still shows the older handoff, each once, before the first row
   in the whole transcript that holds it, wherever a page starts.
   A `"message"` row that holds or reads as a compaction carrier (a real prior-tail message or a
-  restated in-flight request merged into the handoff), or that is the compressor's restatement of an
-  unfinished request, also carries `compaction_provenance`
-  (`session_rules/compaction_provenance.py`, #162479). The compressor records, as it builds the row,
-  which spans of the stored text it wrote (`summary`, `frame`, `restatement_header`) and which it
+  restated in-flight request merged into the handoff), that is the compressor's restatement of an
+  unfinished request, or that compaction wrote around a copy of a person's last ask when no real user
+  row survived (the anchor folded into the todo snapshot), also carries `compaction_provenance`
+  (`session_rules/compaction_provenance.py`, #162479). Compaction records, as it builds the row,
+  which spans of the stored text it wrote (`summary`, `frame`, `restatement_header`,
+  `todo_snapshot`) and which it
   copied from another row (`prior_tail`, `restated_request`, each with `text` and an `origin` of that
   row's `message_uid`, stored `row_id`, `role` and `display_kind`), bound by a digest to the exact
   text. The read verifies that record against the stored row: `status: "complete"` only when it
