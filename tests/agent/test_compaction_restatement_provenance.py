@@ -208,8 +208,9 @@ def test_the_compress_here_seam_never_leaves_an_ordinary_row():
     head = [{"role": "system", "content": "system"}, _stamped_carrier(), {"role": "assistant", "content": "working"},
             {"role": "user", "content": "check the logs", "message_uid": "uid-person"}]
 
-    joined = rejoin_compressed_head_and_tail(head, [{"role": "user", "content": "stop the deploy"}])
+    joined = rejoin_compressed_head_and_tail(head, [{"role": "user", "content": "stop the deploy", "message_uid": "uid-kept"}])
 
+    assert "uid-kept" in joined[-1]["_absorbed_message_uids"]  # no later fold credits the kept turn to the head row
     (row,) = [row for row in server._history_to_messages(joined) if "stop the deploy" in (row.get("text") or "")]
     assert row["compaction_provenance"] == {"status": "absent"}
 

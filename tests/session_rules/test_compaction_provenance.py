@@ -327,6 +327,7 @@ def test_the_seal_marks_a_row_whose_ledger_no_longer_verifies_even_if_its_text_i
                   "message_uid": "uid-p", "display_metadata": {cp.COMPACTION_WRITTEN: True}}, id="marked"),
     pytest.param({"role": "user", "content": "check the logs\n\nstop the deploy", "message_uid": "uid-h",
                   "_absorbed_message_uids": ["uid-t"], "display_metadata": {cp.COMPACTION_WRITTEN: True}}, id="seam"),
+    pytest.param({"role": "user", "content": _HEADER + "the old ask", "message_uid": "uid-old"}, id="unflagged-restatement"),
 ])
 def test_a_row_compaction_marked_is_never_credited_to_a_person_when_embedded_again(row):
     """The next compaction folds its summary into the marked row or copies it as the anchor."""

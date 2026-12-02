@@ -180,15 +180,18 @@ def row_spans(message: Mapping[str, Any], kind: str = PRIOR_TAIL) -> Optional[tu
     if proven is not None:
         return tuple(proven)
     # A todo snapshot folded into a person's row has no record of its own: never credit it to the person.
+    metadata = message.get("display_metadata")
+    flagged_restatement = isinstance(metadata, Mapping) and metadata.get(INFLIGHT_TASK_RESTATEMENT) is True
     if (is_compaction_summary_message(message) or _folded(message) or TODO_INJECTION_HEADER in content
-            or _marked_written(message) or _is_synthetic_compression_user_turn(message)):
+            or _marked_written(message) or _is_synthetic_compression_user_turn(message)
+            # a restatement stored before the producer flag existed (or pasted): compaction's frame, no account
+            or (restates_inflight_request(message) and not flagged_restatement)):
         return (Span(UNATTRIBUTED, content),)
     origin = origin_of(message)
     if origin["role"] is None:
         return (Span(UNATTRIBUTED, content),)
-    metadata = message.get("display_metadata")
     header = _INFLIGHT_TASK_REPLAY_HEADER + "\n"
-    if isinstance(metadata, Mapping) and metadata.get(INFLIGHT_TASK_RESTATEMENT) is True and content.startswith(header):
+    if flagged_restatement and content.startswith(header):
         # An unstamped restatement row: its own stored id is the copy's, not the request's source row.
         return Span(RESTATEMENT_HEADER, header), Span(RESTATED_REQUEST, content[len(header):], {**origin, "row_id": None})
     return (Span(kind, content, origin),)
