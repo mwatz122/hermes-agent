@@ -29,12 +29,13 @@ import json
 from dataclasses import dataclass
 from typing import Any, Mapping, MutableMapping, Optional
 
-from persistence.conversation.messages import STORED_DISPLAY_KIND
 from session_rules.turns import (
     ABSORBED_MESSAGE_UIDS,
     COMPACTION_SPANS,
     INFLIGHT_TASK_RESTATEMENT,
     MERGED_TURN_PREFIX,
+    STEER_DISPLAY_KIND,
+    STORED_DISPLAY_KIND,
     _INFLIGHT_TASK_REPLAY_HEADER,
     _MERGED_PRIOR_CONTEXT_HEADER,
     _MERGED_SUMMARY_DELIMITER,
@@ -313,6 +314,14 @@ def _row_key(message: Mapping[str, Any]) -> tuple:
     return message_uid_or_none(message), message.get("role"), json.dumps(message.get("content"), sort_keys=True, default=str)
 
 
+def _type_set_aside(message: Mapping[str, Any]) -> bool:
+    """A gateway replay row typed as automation in the store whose type this write drops (the store writes only
+    ``display_kind``): marked, so neither it nor a person's text merged into it reads as an ordinary person row.
+    A steer is the person's own input and stays ordinary."""
+    kind = message.get(STORED_DISPLAY_KIND)
+    return isinstance(kind, str) and kind != STEER_DISPLAY_KIND and not message.get("display_kind")
+
+
 def seal_compaction(compacted: list, originals: list) -> None:
     """At the commit boundary: every user or assistant row of *compacted* that compaction wrote or rewrote and
     can't vouch for (no ledger that verifies) is marked :data:`COMPACTION_WRITTEN`, its stale ledger dropped. A
@@ -328,7 +337,7 @@ def seal_compaction(compacted: list, originals: list) -> None:
             # Only compaction writes a ledger: one that no longer verifies marks the row, whatever its text.
             drop_compaction_spans(message)
             mark_written(message)
-        elif _row_key(message) not in unchanged:
+        elif _row_key(message) not in unchanged or _type_set_aside(message):
             mark_written(message)
 
 

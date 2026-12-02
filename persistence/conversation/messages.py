@@ -87,10 +87,6 @@ ToolCallUids = Mapping[str, str | list[str]]
 
 #: The ``display_kind`` of a safety-refused user row kept for display only (``retain_refused_turn_for_display``).
 CONTENT_REFUSED_DISPLAY_KIND = "content_refused"
-# The stored row's ``display_kind`` on a live dict whose own ``display_kind`` a replay leaves out (the messaging
-# gateway's history rebuild, so turn and compaction logic see what they always saw). A write that re-inserts the
-# dict keeps the row's type, and compaction provenance names it (#162479). Persistence-only.
-STORED_DISPLAY_KIND = "_stored_display_kind"
 
 #: The ``display_metadata`` key of that row: ``{"notice": <text>}``, the notice every surface renders.
 CONTENT_REFUSED_METADATA_KEY = "content_refused"
@@ -202,7 +198,7 @@ class NewMessage:
         return cls(
             role=get("role", "unknown"), content=get("content"), timestamp=get("timestamp"),
             tool_calls=tuple(tool_calls) if isinstance(tool_calls, (list, tuple)) else (),
-            tool_name=get("tool_name"), tool_call_id=get("tool_call_id"), display_kind=get("display_kind") or get(STORED_DISPLAY_KIND),
+            tool_name=get("tool_name"), tool_call_id=get("tool_call_id"), display_kind=get("display_kind"),
             compressed_summary=bool(get("_compressed_summary")), api_content=get("api_content"),
             display_metadata=get("display_metadata"), platform_message_id=get("platform_message_id") or get("message_id") or None,
             observed=bool(get("observed")), effect_disposition=get("effect_disposition"), finish_reason=get("finish_reason"),

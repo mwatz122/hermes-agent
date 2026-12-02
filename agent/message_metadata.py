@@ -6,9 +6,9 @@ from time import time as wall_time
 from typing import Any, List, Mapping, MutableMapping, Optional, TypeVar
 
 from agent.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
-from persistence.conversation.messages import STORED_DISPLAY_KIND
 from session_rules.compaction_provenance import COMPACTION_SPANS, COMPACTION_WRITTEN
 from session_rules.turns import (
+    STORED_DISPLAY_KIND,
     INFLIGHT_TASK_RESTATEMENT, _display_metadata_str, index_tool_call_uids, message_uid_or_none, mint_uid, resolve_tool_call_uid,
     withheld_prompt_text,
 )
@@ -249,8 +249,8 @@ def replay_metadata_fields(msg: Mapping[str, Any]) -> dict:
     multimodal turn's flattened injected context back), compaction's span ledger and written mark (a
     proactive prune or the next compaction re-persists this view; the ledger's digest fences any rewrite)
     and the row's type as ``STORED_DISPLAY_KIND``, never ``display_kind`` itself: turn and compaction logic see
-    the replay as they always have, while a re-insert keeps the type and provenance names a heartbeat or goal
-    prompt as the notification it is (#162479). All persistence-only."""
+    the replay as they always have, while compaction provenance names a heartbeat or goal prompt as the
+    notification it is (#162479). All persistence-only."""
     fields = scaffolding_replay_fields(msg)
     if isinstance(msg.get("display_kind"), str) and msg["display_kind"]:
         fields[STORED_DISPLAY_KIND] = msg["display_kind"]
