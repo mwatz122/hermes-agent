@@ -222,6 +222,25 @@ def test_copied_text_with_no_usable_source_is_stamped_unattributed():
     assert verdict["spans"][-1] == {"kind": cp.UNATTRIBUTED, "length": 2, "text": "go"}
 
 
+def test_a_lone_surrogate_is_never_stamped_and_never_raises_on_read():
+    text = _SUMMARY + "caf\ud83d"
+    carrier = {"role": "user", "content": text + "\n\n" + _SUMMARY_END_MARKER, "_compressed_summary": True}
+
+    cp.stamp_standalone(carrier, text)
+    assert "display_metadata" not in carrier
+
+    carrier["display_metadata"] = {cp.COMPACTION_SPANS: {"v": 1, "sha256": "0" * 64, "spans": [{"kind": "summary", "len": 1}]}}
+    assert cp.carrier_provenance(carrier) == {"status": cp.INVALID}
+
+
+def test_more_spans_than_a_read_accepts_are_never_stamped():
+    carrier = {"role": "user", "content": "x" * 513, "_compressed_summary": True}
+
+    cp.stamp(carrier, tuple(cp.Span(cp.FRAME, "x") for _ in range(513)))
+
+    assert "display_metadata" not in carrier
+
+
 def test_spans_that_are_not_the_content_are_never_stamped():
     carrier = {"role": "user", "content": _SUMMARY + "\n\n" + _SUMMARY_END_MARKER, "_compressed_summary": True}
 

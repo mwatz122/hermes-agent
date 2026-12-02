@@ -243,7 +243,8 @@ listener keeps working.
   header); `"invalid"` for a malformed record or text rewritten after it; `"truncated"` on a row cut
   to fit a page. The digest proves only that the text is unchanged; the record is trusted because
   only the compressor writes it: no client verb accepts `display_metadata`, and a session import
-  drops the record (an imported row reads `absent` or is no carrier). A row the compressor folded
+  drops the record (an imported row reads `absent` or is no carrier); a `/branch` copies stored
+  rows with their records, whose origins then name the parent session's rows the text came from. A row the compressor folded
   from several rows is `unattributed`. These display rows carry only the verified verdict; the raw
   `display_metadata.compaction_spans` that other surfaces return with stored rows (such as
   `session.resume`'s `messages`) is unverified and is not provenance. A reader deciding who wrote a carrier's text, such
