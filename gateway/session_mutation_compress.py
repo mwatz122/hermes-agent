@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from persistence.core.errors import AuthorityRefusal
+from session_rules.compaction_provenance import seal_compaction
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +94,7 @@ async def prepare_compress(authority, live, payload, prepared):
                                                focus_topic=request.focus_topic, memory_context=memory_context)
             if not any(m.get('_compressed_summary') for m in compressed):
                 return None, compressor
+            seal_compaction(compressed, head)  # the agent commit's seal: this path publishes on its own
             return rejoin_compressed_head_and_tail(compressed, tail), compressor
     compressed, compressor = await asyncio.to_thread(summarize)
     owner.context_compressor = compressor
@@ -133,6 +135,7 @@ def _engine_compress(engine, head, tail, messages, request, memory_context):
         focus_topic=request.focus_topic, force=True, memory_context=memory_context))
     if compressed == head:
         return None
+    seal_compaction(compressed, head)  # an engine's rows are compaction's, never a person's (#162479)
     compressed = rejoin_compressed_head_and_tail(compressed, tail)
     if estimate_messages_tokens_rough(compressed) > estimate_messages_tokens_rough(messages):
         engine._last_compress_refused_would_grow = True  # read by the /compress report

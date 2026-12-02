@@ -263,7 +263,10 @@ listener keeps working.
   aside (not as `display_kind`, so turn and compaction logic see the replay as before): an origin names
   a heartbeat or goal prompt as the notification it is. The store still writes such a carried row
   untyped, as before, so the commit seal marks it `compaction_written` (a steer, the person's own
-  input, excepted): neither it nor a person's message merged into it reads as an ordinary row. A few rewrites outside compaction
+  input, excepted): neither it nor a person's message merged into it reads as an ordinary row. A
+  person's own typed send stored hidden (a goal control or first-run kickoff) reads `absent` after
+  such a compaction too: unknown, never automation. `session.mutate(compress)` (a gateway-local
+  `/compress`, a plugin context engine's included) seals its compacted rows the same way. A few rewrites outside compaction
   leave a row `absent` or `invalid` rather than `complete` (the gateway's timestamp prefix on a marked
   row at replay, micro-compaction merging adjacent model-only user turns): they fail closed. These
   display rows carry only the verified verdict; the raw

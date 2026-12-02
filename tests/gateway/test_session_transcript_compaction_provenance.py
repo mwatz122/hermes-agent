@@ -305,3 +305,28 @@ def test_a_stop_merged_into_an_unanswered_heartbeat_is_stored_visible_and_never_
     (steer,), _ = _build_gateway_agent_history(history[4:])
     cp.seal_compaction([steer], [dict(steer)])
     assert cp.carrier_provenance(steer) is None  # a steer is the person's own input: an ordinary row
+
+
+def test_the_gateway_compress_mutation_seals_a_plugin_engines_rows():
+    """``session.mutate(compress)`` publishes without the agent's commit: an engine's recap is never a person's ask."""
+    from types import SimpleNamespace
+
+    from gateway.session_mutation_compress import _engine_compress
+    from session_rules import compaction_provenance as cp
+    head = [{'role': 'user', 'content': 'run the migration', 'message_uid': 'uid-ask'},
+            {'role': 'assistant', 'content': 'running ' + 'x' * 4000},
+            {'role': 'user', 'content': 'STOP. hold the deploy', 'message_uid': 'uid-stop'},
+            {'role': 'assistant', 'content': 'holding ' + 'y' * 4000}]
+    tail = [{'role': 'user', 'content': 'status?', 'message_uid': 'uid-status'}]
+
+    class Engine:
+        def compress(self, messages, **_):
+            return [{'role': 'user', 'content': 'Recap: the user asked to run the migration now.'},
+                    {'role': 'assistant', 'content': 'ok'}]
+
+    compressed = _engine_compress(Engine(), head, tail, [*head, *tail],
+                                  SimpleNamespace(focus_topic=None), memory_context='')
+
+    recap, _, status = compressed
+    assert cp.carrier_provenance(recap) == {'status': 'absent'}  # stored marked: never an ordinary row
+    assert cp.carrier_provenance(status) is None  # the kept tail is the person's own, untouched
