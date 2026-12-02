@@ -68,12 +68,23 @@ def _stamped_carrier():
     return carrier
 
 
-def _after_pipeline(compressed, original):
-    from agent.conversation_compression import _ensure_compressed_has_user_turn, _fold_todo_snapshot
+def _after_pipeline(compressed, original, *, todos=True):
+    """``_compress_context``'s order after compress(), through the commit site's own guard, which seals the list."""
+    from types import SimpleNamespace
+
+    from agent.conversation_compression import (
+        _ensure_compressed_has_user_turn, _fold_todo_snapshot, _salvage_or_refuse_grown_transcript,
+    )
     from tui_gateway import server
 
-    _fold_todo_snapshot(_todo_agent(), compressed)
+    if todos:
+        _fold_todo_snapshot(_todo_agent(), compressed)
     outcome = _ensure_compressed_has_user_turn(original, compressed)
+    # A transcript the compaction shrank, so the guard takes its plain path (no salvage, no refusal).
+    larger = [*original, {"role": "assistant", "content": "earlier work " * 4000}]
+    committed, refused = _salvage_or_refuse_grown_transcript(
+        SimpleNamespace(session_id="sid"), larger, compressed, system_message="system", attempt=None)
+    assert refused is None and committed is compressed
     return outcome, [row for row in server._history_to_messages(compressed) if row["role"] == "user"]
 
 
@@ -117,3 +128,58 @@ def test_the_todo_fold_keeps_a_stamped_restatement_complete():
     assert [span["kind"] for span in provenance["spans"]] == [
         "restatement_header", "restated_request", "frame", "todo_snapshot"]
     assert provenance["spans"][1]["origin"]["row_id"] == 3
+
+
+def test_a_person_row_the_todo_fold_extends_keeps_its_author():
+    person = {"role": "user", "content": "ship the release", "message_uid": "uid-person", "_row_id": 7}
+    compressed = [{"role": "system", "content": "system"}, _stamped_carrier(),
+                  {"role": "assistant", "content": "working"}, dict(person)]
+
+    outcome, rows = _after_pipeline(compressed, [person])
+
+    assert outcome == "already_present"
+    (row,) = rows
+    provenance = row["compaction_provenance"]
+    assert provenance["status"] == "complete"
+    assert [span["kind"] for span in provenance["spans"]] == ["prior_tail", "frame", "todo_snapshot"]
+    assert provenance["spans"][0]["origin"]["row_id"] == 7
+
+
+def test_the_next_compaction_keeps_a_restatement_complete_across_its_stale_snapshot():
+    compressed = [{"role": "system", "content": "system"}, _stamped_carrier(),
+                  {"role": "assistant", "content": "working on it"}]
+    inflight = {"role": "user", "content": "continue the deploy", "message_uid": "uid-ask", "_row_id": 3}
+    compressed = _make_compressor()._reappend_inflight_user_task(compressed, inflight)
+    _after_pipeline(compressed, [inflight])
+
+    _, rows = _after_pipeline(compressed, [inflight])  # the next boundary strips and refreshes the snapshot
+
+    (row,) = rows
+    assert row["compaction_provenance"]["status"] == "complete"
+    assert [span["kind"] for span in row["compaction_provenance"]["spans"]][-2:] == ["frame", "todo_snapshot"]
+
+
+def test_a_steer_copied_in_as_its_own_row_reads_absent():
+    """An old-style steer riding in a tool row is the person's last intent and there are no todos."""
+    from agent.prompt_builder import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
+    tool = {"role": "tool", "tool_call_id": "c1", "content": f"ok\n{STEER_MARKER_OPEN}stop the deploy{STEER_MARKER_CLOSE}"}
+    original = [{"role": "system", "content": "system"},
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function",
+                                                                     "function": {"name": "x", "arguments": "{}"}}]},
+                tool]
+    compressed = [{"role": "system", "content": "system"}, _stamped_carrier(), {"role": "assistant", "content": "done"}]
+
+    outcome, rows = _after_pipeline(compressed, original, todos=False)
+
+    assert outcome == "inserted"
+    (row,) = [row for row in rows if "stop the deploy" in row["text"]]
+    assert row["compaction_provenance"] == {"status": "absent"}
+
+
+def test_the_continuation_placeholder_reads_absent():
+    compressed = [{"role": "system", "content": "system"}, _stamped_carrier(), {"role": "assistant", "content": "done"}]
+
+    outcome, rows = _after_pipeline(compressed, [{"role": "system", "content": "system"}], todos=False)
+
+    assert outcome == "placeholder_appended"
+    assert rows and all(row["compaction_provenance"] == {"status": "absent"} for row in rows)

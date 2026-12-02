@@ -247,8 +247,14 @@ listener keeps working.
   to fit a page. The digest proves only that the text is unchanged; the record is trusted because
   only the compressor writes it: no client verb accepts `display_metadata`, and a session import
   drops the record (an imported row reads `absent` or is no carrier); a `/branch` copies stored
-  rows with their records, whose origins then name the parent session's rows the text came from. A row the compressor folded
-  from several rows is `unattributed`. These display rows carry only the verified verdict; the raw
+  rows with their records, and a rotating compaction carries rows into the child session, so origins
+  can name a parent session's rows the text came from. A row the compressor folded from several rows,
+  or one holding a todo snapshot it has no record for, is `unattributed`. At the commit boundary
+  every user or assistant row compaction wrote or rewrote without a record that verifies (the
+  continuation placeholder, a steer copied in as the person's last ask, a row salvage cut) is marked
+  `compaction_written` and reads `absent`; rows carried unchanged stay ordinary rows. A person's next
+  message the pre-call repair folds into such a row reads `absent` too: the row then holds both. These
+  display rows carry only the verified verdict; the raw
   `display_metadata.compaction_spans` that other surfaces return with stored rows (such as
   `session.resume`'s `messages`) is unverified and is not provenance. A reader deciding who wrote a carrier's text, such
   as a supervisor honoring a person's stop, applies its own rules to each copied span's origin and

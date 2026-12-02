@@ -47,6 +47,7 @@ from agent.model_metadata import estimate_messages_tokens_rough, estimate_reques
 from agent.session_activity import ActivityProvenance, normalize_activity_provenance
 from agent.usage_anchor import set_usage_anchor
 from process_identity import holder_namespace_token
+from session_rules import compaction_provenance
 from session_rules.session_ids import new_session_id as mint_session_id
 from agent.conversation_compression_watermark import held_archive_watermark, held_history_predates_commit
 from agent.conversation_compression_store import (
@@ -2183,7 +2184,6 @@ def _merge_anchor_into_user_message(target: dict, anchor: dict) -> None:
     """Fold the human anchor into an existing user-role scaffolding turn.
     Used only when any insertion would create consecutive user turns. Anchor text leads, scaffolding follows,
     and synthetic flags are cleared."""
-    from session_rules import compaction_provenance
     anchor_content = anchor.get("content")
     target_content = target.get("content")
     held = compaction_provenance.row_spans(target)  # the scaffolding's own authors, before the fold
@@ -2918,7 +2918,9 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
                     agent._repair_message_sequence(compressed)
             else:
                 strip_stale_todo_snapshot_from_merge_prefix(_todo_message)
+                _held = compaction_provenance.row_spans(_todo_message) if compaction_provenance.has_ledger(_todo_message) else None
                 _replace_message_content(_todo_message, _todo_stripped)
+                compaction_provenance.stamp_trimmed(_todo_message, _held)  # cut the stale snapshot's spans
                 # No longer todo-only scaffolding; other synthetic flags stay authoritative and
                 # _is_real_user_message() recomputes provenance from content + flags.
                 _todo_message.pop("_todo_snapshot_synthetic", None)
@@ -2943,7 +2945,6 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
         # "real user" evidence and break zero-user provenance (#69292), so those keep the flagged standalone
         # append and the real-user preservation pass continues to see todo scaffolding, not human intent.
         from agent.context_compressor import _append_text_to_content
-        from session_rules.compaction_provenance import has_ledger, row_spans, stamp_todo_fold
         merged = False
         _tail = compressed[-1] if compressed and isinstance(compressed[-1], dict) else None
         if _tail is not None and _tail.get("role") == "user":
@@ -2952,10 +2953,10 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
             _probe["content"] = _stripped
             if _is_real_user_message(_probe):
                 _snapshot_text = f"\n\n{todo_snapshot}" if isinstance(_stripped, str) and _stripped else todo_snapshot
-                # A ledgered row (a restatement) keeps its spans; a person's row stays unledgered (#162479).
-                _held = row_spans(_tail) if has_ledger(_tail) and _stripped == _tail.get("content") else None
+                # The row keeps its authors (a restatement's spans, a person's own text) plus the snapshot (#162479).
+                _held = compaction_provenance.row_spans(_tail) if _stripped == _tail.get("content") else None
                 _replace_message_content(_tail, _append_text_to_content(_stripped, _snapshot_text))
-                stamp_todo_fold(_tail, _held, todo_snapshot)
+                compaction_provenance.stamp_todo_fold(_tail, _held, todo_snapshot)
                 merged = True
             elif (
                 _stripped != _tail.get("content") and not _message_text({"role": "user", "content": _stripped}).strip()
@@ -2964,11 +2965,11 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
                 # refresh it in place instead of stacking a duplicate.
                 _replace_message_content(_tail, todo_snapshot)
                 _tail["_todo_snapshot_synthetic"] = True
-                stamp_todo_fold(_tail, (), todo_snapshot)
+                compaction_provenance.stamp_todo_fold(_tail, (), todo_snapshot)
                 merged = True
         if not merged:
             compressed.append(_snapshot_row := {"role": "user", "content": todo_snapshot, "_todo_snapshot_synthetic": True})
-            stamp_todo_fold(_snapshot_row, (), todo_snapshot)
+            compaction_provenance.stamp_todo_fold(_snapshot_row, (), todo_snapshot)
 
 
 def _rebuild_system_prompt_at_boundary(agent: Any, system_message: str) -> str:
@@ -3083,6 +3084,7 @@ def _salvage_or_refuse_grown_transcript(
             agent.context_compressor.record_rejected_compaction()
         _restore_prune_rearm_tokens(agent.context_compressor, attempt.snapshot)
         return None, _existing_sp
+    compaction_provenance.seal_compaction(compressed, original_messages)  # the last rewrite is done (#162479)
     return compressed, None
 
 

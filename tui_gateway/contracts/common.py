@@ -196,7 +196,7 @@ class CompactionSpan(Payload):
 
 class CompactionProvenance(Payload):
     """``session_rules.compaction_provenance.carrier_provenance``: compaction's own account of a row it
-    wrote (a summary carrier, a restatement, an anchor row or a todo snapshot), verified against the
+    wrote or rewrote (a summary carrier, a restatement, an anchor or a todo snapshot), verified against the
     stored text when read. Only ``complete`` attributes every span (each copied span names its source
     row's uid and id). ``incomplete``: a span is unattributed or lacks its source row. ``absent``: such
     a row with no account (older rows, one compaction could not stamp, text that merely looks like a
