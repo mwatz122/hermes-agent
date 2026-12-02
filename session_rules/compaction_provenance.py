@@ -31,28 +31,34 @@ from typing import Any, Mapping, MutableMapping, Optional
 
 from session_rules.turns import (
     ABSORBED_MESSAGE_UIDS,
+    COMPACTION_SPANS,
     INFLIGHT_TASK_RESTATEMENT,
     MERGED_TURN_PREFIX,
     _INFLIGHT_TASK_REPLAY_HEADER,
     _MERGED_PRIOR_CONTEXT_HEADER,
     _MERGED_SUMMARY_DELIMITER,
     _SUMMARY_END_MARKER,
+    TODO_INJECTION_HEADER,
+    drop_compaction_spans,
     is_compaction_summary_message,
     message_uid_or_none,
     restates_inflight_request,
     sanitize_context,
 )
 
-# The ``display_metadata`` key holding the ledger. Persisted with the row, never sent to a model
+# The ledger rides in ``display_metadata[COMPACTION_SPANS]``: persisted with the row, never sent to a model
 # (``display_metadata`` is persistence-only) and stripped from every display projection.
-COMPACTION_SPANS = "compaction_spans"
 LEDGER_VERSION = 1
+# Set on a row compaction wrote around a copy of a person's earlier ask (``_merge_anchor_into_user_message``):
+# without a verified ledger it reads ``absent``, never as an ordinary row.
+COMPACTION_ANCHOR = "compaction_anchor"
 
-# Text the compressor wrote: the summary, its fixed framing, the in-flight restatement header.
+# Text compaction wrote: the summary, its fixed framing, the in-flight restatement header, the todo snapshot.
 SUMMARY = "summary"
 FRAME = "frame"
 RESTATEMENT_HEADER = "restatement_header"
-SYNTHETIC_KINDS = frozenset({SUMMARY, FRAME, RESTATEMENT_HEADER})
+TODO_SNAPSHOT = "todo_snapshot"
+SYNTHETIC_KINDS = frozenset({SUMMARY, FRAME, RESTATEMENT_HEADER, TODO_SNAPSHOT})
 # Text copied from another row, with that row's origin: a carried tail row's content (before the summary
 # in the merged layout, after the end marker in the leading layout) and a restated in-flight request.
 PRIOR_TAIL = "prior_tail"
@@ -167,7 +173,8 @@ def row_spans(message: Mapping[str, Any], kind: str = PRIOR_TAIL) -> Optional[tu
     proven = _verified_spans(content, _ledger(message.get("display_metadata")))
     if proven is not None:
         return tuple(proven)
-    if is_compaction_summary_message(message) or _folded(message):
+    # A todo snapshot folded into a person's row has no record of its own: never credit it to the person.
+    if is_compaction_summary_message(message) or _folded(message) or TODO_INJECTION_HEADER in content:
         return (Span(UNATTRIBUTED, content),)
     origin = origin_of(message)
     if origin["role"] is None:
@@ -219,12 +226,7 @@ def stamp(message: MutableMapping[str, Any], spans: Optional[tuple[Span, ...] | 
         ledger = {"v": LEDGER_VERSION, "sha256": _digest(content), "spans": [_ledger_entry(span) for span in spans]}
         message["display_metadata"] = {**(metadata if isinstance(metadata, Mapping) else {}), COMPACTION_SPANS: ledger}
         return
-    if isinstance(metadata, Mapping) and COMPACTION_SPANS in metadata:
-        rest = {key: value for key, value in metadata.items() if key != COMPACTION_SPANS}
-        if rest:
-            message["display_metadata"] = rest
-        else:
-            message.pop("display_metadata", None)
+    drop_compaction_spans(message)
 
 
 def stamp_standalone(message: MutableMapping[str, Any], summary: str) -> None:
@@ -256,6 +258,26 @@ def stamp_restated_carrier(message: MutableMapping[str, Any], held: Optional[tup
                            restated: tuple[Span, Span]) -> None:
     """A carrier (*held*: its spans before) with a restated request appended after a blank line."""
     stamp(message, held and (*held, Span(FRAME, "\n\n"), *restated))
+
+
+def has_ledger(message: Mapping[str, Any]) -> bool:
+    metadata = message.get("display_metadata")
+    return isinstance(metadata, Mapping) and COMPACTION_SPANS in metadata
+
+
+def stamp_todo_fold(message: MutableMapping[str, Any], held: Optional[tuple[Span, ...]], snapshot: str) -> None:
+    """A ledgered row (*held*: its spans before) with the todo snapshot appended; standalone when *held* is ``()``."""
+    if held is not None:
+        stamp(message, (*held, *((Span(FRAME, "\n\n"),) if held else ()), Span(TODO_SNAPSHOT, snapshot)))
+
+
+def stamp_anchor_merge(target: MutableMapping[str, Any], anchor: Mapping[str, Any], held: Optional[tuple[Span, ...]]) -> None:
+    """A scaffolding row (*held*: its spans before) a copy of the person's ask *anchor* was folded in front of."""
+    text = anchor.get("content")
+    if held is not None and isinstance(text, str) and text:
+        stamp(target, (restated_request(anchor, text), Span(FRAME, "\n\n"), *held))
+    metadata = target.get("display_metadata")
+    target["display_metadata"] = {**(metadata if isinstance(metadata, Mapping) else {}), COMPACTION_ANCHOR: True}
 
 
 def without_ledger(metadata: Any) -> Any:
@@ -296,9 +318,13 @@ def carrier_provenance(message: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     malformed or no longer describes the content. ``complete``/``incomplete`` add ``spans``, each
     ``{kind, length}`` plus, for copied or unattributed text, its ``text`` and (copied) its ``origin``;
     ``incomplete`` when any span is unattributed or lacks its source row's uid or stored id."""
+    if message.get("role") not in ("user", "assistant"):
+        return None
     metadata = message.get("display_metadata")
     if not (isinstance(metadata, Mapping) and COMPACTION_SPANS in metadata):
-        return {"status": ABSENT} if is_compaction_summary_message(message) or restates_inflight_request(message) else None
+        compaction_written = (isinstance(metadata, Mapping) and metadata.get(COMPACTION_ANCHOR) is True) or (
+            is_compaction_summary_message(message) or restates_inflight_request(message))
+        return {"status": ABSENT} if compaction_written else None
     spans = _verified_spans(message.get("content"), metadata[COMPACTION_SPANS])
     if spans is None:
         return {"status": INVALID}
@@ -317,6 +343,7 @@ def carrier_provenance(message: Mapping[str, Any]) -> Optional[dict[str, Any]]:
 __all__ = [
     "ABSENT",
     "ATTRIBUTED_KINDS",
+    "COMPACTION_ANCHOR",
     "COMPACTION_SPANS",
     "COMPLETE",
     "FRAME",
@@ -328,18 +355,22 @@ __all__ = [
     "RESTATEMENT_HEADER",
     "SUMMARY",
     "SYNTHETIC_KINDS",
+    "TODO_SNAPSHOT",
     "TRUNCATED",
     "UNATTRIBUTED",
     "Span",
     "carrier_provenance",
+    "has_ledger",
     "imported_display_metadata",
     "origin_of",
     "restated_request",
     "restatement",
     "row_spans",
     "stamp",
+    "stamp_anchor_merge",
     "stamp_merged",
     "stamp_restated_carrier",
     "stamp_standalone",
+    "stamp_todo_fold",
     "without_ledger",
 ]

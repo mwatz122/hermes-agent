@@ -113,6 +113,25 @@ def test_a_row_other_rows_were_folded_into_is_never_credited_to_its_survivor():
     assert cp.restated_request(folded, _FOLDED).kind == cp.UNATTRIBUTED
 
 
+def test_a_todo_snapshot_folded_into_a_persons_row_is_never_credited_to_the_person():
+    from session_rules.turns import TODO_INJECTION_HEADER
+    row = _human(f"ship it\n\n{TODO_INJECTION_HEADER}\n- continue the deploy")
+
+    assert cp.row_spans(row) == (cp.Span(cp.UNATTRIBUTED, row["content"]),)
+
+
+def test_a_consecutive_user_merge_drops_a_ledger_it_invalidates():
+    from session_rules.turns import _merge_consecutive_users
+    restatement = {"role": "user", "content": _HEADER + "ship it", "display_metadata": {INFLIGHT_TASK_RESTATEMENT: True}}
+    cp.stamp(restatement, cp.restatement(_human("ship it"), "ship it"))
+    assert cp.carrier_provenance(restatement)["status"] == cp.COMPLETE
+
+    (merged,), _ = _merge_consecutive_users([restatement, {"role": "user", "content": "and then stop"}])
+
+    assert not cp.has_ledger(merged)
+    assert cp.carrier_provenance(merged) == {"status": cp.ABSENT}
+
+
 def test_a_source_row_without_a_stored_id_is_incomplete():
     carrier = _carrier_restating({"role": "user", "content": "do the thing", "message_uid": "uid-unflushed"})
 
