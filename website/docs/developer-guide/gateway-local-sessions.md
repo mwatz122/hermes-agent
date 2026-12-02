@@ -259,7 +259,10 @@ listener keeps working.
   carried unchanged stay ordinary rows. Every row the todo fold or the anchor writes into is marked
   too, as is the row `/compress here N` folds its kept tail onto, so a person's next message the
   pre-call repair folds into such a row reads `absent`: the row then holds both. The mark rides the
-  messaging gateway's history replay with the record, so the next compaction keeps it. These
+  messaging gateway's history replay with the record, as does each row's `display_kind`, so the next
+  compaction keeps both and an origin names a notification's type. A few rewrites outside compaction
+  leave a row `absent` or `invalid` rather than `complete` (the gateway's timestamp prefix on a marked
+  row at replay, micro-compaction merging adjacent model-only user turns): they fail closed. These
   display rows carry only the verified verdict; the raw
   `display_metadata.compaction_spans` that other surfaces return with stored rows (such as
   `session.resume`'s `messages`) is unverified and is not provenance. A reader deciding who wrote a carrier's text, such

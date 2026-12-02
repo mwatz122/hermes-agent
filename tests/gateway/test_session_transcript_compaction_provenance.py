@@ -249,3 +249,31 @@ async def test_the_ledger_survives_the_store_and_gateway_replay(tmp_path, monkey
         assert carrier_provenance(stored)['status'] == 'complete'
         assert carrier_provenance(replayed) == carrier_provenance(stored)
         await owner.close()
+
+
+def test_gateway_replay_keeps_a_notification_typed_so_compaction_never_takes_it_for_the_person():
+    """A heartbeat or goal prompt replayed untyped read as the person's in-flight ask: restated by compaction,
+    its copy named a person as author. The replay keeps the stored type (and compaction's mark)."""
+    from gateway.run import _build_gateway_agent_history
+    from session_rules import compaction_provenance as cp
+    from tests.agent.test_split_turn_compaction import _make_compressor
+    history = [
+        {'role': 'user', 'content': 'ship it', 'message_uid': 'uid-person'},
+        {'role': 'assistant', 'content': 'shipped'},
+        {'role': 'user', 'content': 'Continue working toward the goal.', 'message_uid': 'uid-goal',
+         'display_kind': 'internal_notification'},
+        {'role': 'assistant', 'content': 'on it'},
+        {'role': 'user', 'content': 'Continue from the compressed conversation context above.',
+         'message_uid': 'uid-mark', 'display_metadata': {cp.COMPACTION_WRITTEN: True}},
+    ]
+
+    replay, _ = _build_gateway_agent_history(history)
+
+    notification, marked = replay[2], replay[4]
+    assert notification['display_kind'] == 'internal_notification'
+    # The open ask compaction would restate is the person's own row, never the notification.
+    assert _make_compressor()._find_inflight_user_task(replay[:3])['message_uid'] == 'uid-person'
+    (span,) = cp.row_spans(notification)
+    assert span.origin['display_kind'] == 'internal_notification'  # automation, never an untyped person row
+    cp.seal_compaction([marked], [dict(marked)])
+    assert cp.carrier_provenance(marked) == {'status': 'absent'}
