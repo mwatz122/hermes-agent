@@ -6,6 +6,7 @@ from time import time as wall_time
 from typing import Any, List, Mapping, MutableMapping, Optional, TypeVar
 
 from agent.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
+from session_rules.compaction_provenance import COMPACTION_SPANS
 from session_rules.turns import (
     INFLIGHT_TASK_RESTATEMENT, _display_metadata_str, index_tool_call_uids, message_uid_or_none, mint_uid, resolve_tool_call_uid,
     withheld_prompt_text,
@@ -244,10 +245,14 @@ def typed_ask_fields(msg: Mapping[str, Any]) -> Optional[dict]:
 
 def replay_metadata_fields(msg: Mapping[str, Any]) -> dict:
     """``scaffolding_replay_fields`` plus the typed-ask stamp (``previous_message`` must not read a
-    multimodal turn's flattened injected context back)."""
+    multimodal turn's flattened injected context back) and the compressor's span ledger (a proactive
+    prune re-persists this view; the ledger's digest fences any rewrite of the text it describes)."""
     fields = scaffolding_replay_fields(msg)
     if (typed := typed_ask_text(msg)) is not None:
         fields["display_metadata"] = {**fields.get("display_metadata", {}), TYPED_ASK: typed}
+    metadata = msg.get("display_metadata")
+    if isinstance(metadata, dict) and COMPACTION_SPANS in metadata:
+        fields["display_metadata"] = {**fields.get("display_metadata", {}), COMPACTION_SPANS: metadata[COMPACTION_SPANS]}
     return fields
 
 

@@ -33,6 +33,7 @@ import json
 from functools import partial
 
 from persistence.core.errors import AuthorityRefusal
+from session_rules.compaction_provenance import TRUNCATED
 
 from gateway.session_busy_controls import authorize
 from gateway.session_persistence import authority_persistence
@@ -280,10 +281,14 @@ def _size(value):
 
 def _bounded(message, budget):
     """*message* cut to *budget* bytes of serialized JSON: its identity keys and the head of its text,
-    marked ``truncated``. Every other field (reasoning, tool arguments, metadata) is dropped."""
+    marked ``truncated``. Every other field (reasoning, tool arguments, metadata) is dropped; a compaction
+    carrier's provenance is reduced to ``{status: 'truncated'}``."""
     text = next((message[key] for key in ('text', 'content') if isinstance(message.get(key), str)), '')
     kept = {key: message[key] for key in _BOUNDED_KEYS if message.get(key) is not None}
     kept['truncated'] = True
+    if message.get('compaction_provenance') is not None:
+        # A carrier cut to its head keeps no spans: never a verdict a reader could take as complete.
+        kept['compaction_provenance'] = {'status': TRUNCATED}
     chars = len(text)
     while True:
         trial = {**kept, 'text': text[:chars]}

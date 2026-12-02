@@ -13317,6 +13317,151 @@
         "title": "CommandsCatalogResult",
         "type": "object"
       },
+      "CompactionProvenance": {
+        "additionalProperties": false,
+        "description": "``session_rules.compaction_provenance.carrier_provenance``: the compressor's own account of a\ncompaction carrier (or restatement) row, verified against the stored text when read. Only\n``complete`` attributes every span (each copied span names its source row's uid and id).\n``incomplete``: a span is unattributed or lacks its source row. ``absent``: a carrier with no\naccount (older rows, layouts the compressor does not attribute). ``invalid``: the account is\nmalformed or no longer matches the stored text. ``truncated``: the row was cut to fit a page.\nTreat anything but ``complete`` as unknown authorship.",
+        "properties": {
+          "status": {
+            "enum": [
+              "complete",
+              "incomplete",
+              "absent",
+              "invalid",
+              "truncated"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "spans": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CompactionSpan"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Spans"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "CompactionProvenance",
+        "type": "object"
+      },
+      "CompactionSpan": {
+        "additionalProperties": false,
+        "description": "One run of a carrier's stored text, in order; the runs tile it exactly. ``summary``, ``frame``\nand ``restatement_header`` are text the compressor wrote (no ``text`` on the wire); ``prior_tail``\n(a carried row's content) and ``restated_request`` (an unfinished request restated after the\nhandoff) were copied from ``origin``; ``unattributed`` text was embedded with no known source.",
+        "properties": {
+          "kind": {
+            "enum": [
+              "summary",
+              "frame",
+              "restatement_header",
+              "prior_tail",
+              "restated_request",
+              "unattributed"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "length": {
+            "title": "Length",
+            "type": "integer"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CompactionSpanOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "kind",
+          "length"
+        ],
+        "title": "CompactionSpan",
+        "type": "object"
+      },
+      "CompactionSpanOrigin": {
+        "additionalProperties": false,
+        "description": "The stored row a carrier span's text was copied from, as the compressor held it.",
+        "properties": {
+          "message_uid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message Uid"
+          },
+          "row_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Id"
+          },
+          "role": {
+            "enum": [
+              "user",
+              "assistant",
+              "tool",
+              "system"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "display_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Kind"
+          }
+        },
+        "required": [
+          "message_uid",
+          "row_id",
+          "role",
+          "display_kind"
+        ],
+        "title": "CompactionSpanOrigin",
+        "type": "object"
+      },
       "CompletePathParams": {
         "additionalProperties": false,
         "description": "``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` /\n``session_id`` pick the directory the listing resolves against.",
@@ -45643,6 +45788,17 @@
             "default": null,
             "title": "Reasoning"
           },
+          "compaction_provenance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CompactionProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "row_kind": {
             "enum": [
               "message",
@@ -48646,6 +48802,17 @@
             ],
             "default": null,
             "title": "Reasoning"
+          },
+          "compaction_provenance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CompactionProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [

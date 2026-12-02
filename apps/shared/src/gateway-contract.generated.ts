@@ -3326,6 +3326,7 @@ export interface TranscriptMessage {
   args?: Record<string, unknown> | null
   labels?: ToolLabel[] | null
   reasoning?: string | null
+  compaction_provenance?: CompactionProvenance | null
   [key: string]: unknown
 }
 /** ``tools.tool_labels.ToolLabel`` — what one call executed through the tool_search bridge is, in words. Clients render ``text`` (or ``app``/``action`` in their own columns) and never parse the tool name themselves. */
@@ -3340,6 +3341,25 @@ export interface ToolLabel {
 }
 /** Which surface one inner call of a bridged ``tool_call`` runs on. */
 export type ToolLabelKind = 'connector' | 'mcp' | 'tool'
+/** ``session_rules.compaction_provenance.carrier_provenance``: the compressor's own account of a compaction carrier (or restatement) row, verified against the stored text when read. Only ``complete`` attributes every span (each copied span names its source row's uid and id). ``incomplete``: a span is unattributed or lacks its source row. ``absent``: a carrier with no account (older rows, layouts the compressor does not attribute). ``invalid``: the account is malformed or no longer matches the stored text. ``truncated``: the row was cut to fit a page. Treat anything but ``complete`` as unknown authorship. */
+export interface CompactionProvenance {
+  status: 'complete' | 'incomplete' | 'absent' | 'invalid' | 'truncated'
+  spans?: CompactionSpan[] | null
+}
+/** One run of a carrier's stored text, in order; the runs tile it exactly. ``summary``, ``frame`` and ``restatement_header`` are text the compressor wrote (no ``text`` on the wire); ``prior_tail`` (a carried row's content) and ``restated_request`` (an unfinished request restated after the handoff) were copied from ``origin``; ``unattributed`` text was embedded with no known source. */
+export interface CompactionSpan {
+  kind: 'summary' | 'frame' | 'restatement_header' | 'prior_tail' | 'restated_request' | 'unattributed'
+  length: number
+  text?: string | null
+  origin?: CompactionSpanOrigin | null
+}
+/** The stored row a carrier span's text was copied from, as the compressor held it. */
+export interface CompactionSpanOrigin {
+  message_uid: string | null
+  row_id: number | null
+  role: 'user' | 'assistant' | 'tool' | 'system'
+  display_kind: string | null
+}
 export interface SessionBranchStoredParams {
   profile?: string | null
   parent_session_id: string
@@ -5761,6 +5781,7 @@ export interface StoredTranscriptRow {
   args?: Record<string, unknown> | null
   labels?: ToolLabel[] | null
   reasoning?: string | null
+  compaction_provenance?: CompactionProvenance | null
   row_kind: 'message' | 'compaction'
   compacted_messages?: number | null
   truncated?: boolean | null

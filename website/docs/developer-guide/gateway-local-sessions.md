@@ -229,6 +229,22 @@ listener keeps working.
   the footer named, else null), `timestamp` and the stored `row_id`. A later compaction that carries,
   re-wraps or unwraps a summary carrier still shows the older handoff, each once, before the first row
   in the whole transcript that holds it, wherever a page starts.
+  A `"message"` row that holds or reads as a compaction carrier (a real prior-tail message or a
+  restated in-flight request merged into the handoff), or that is the compressor's restatement of an
+  unfinished request, also carries `compaction_provenance`
+  (`session_rules/compaction_provenance.py`, #162479). The compressor records, as it builds the row,
+  which spans of the stored text it wrote (`summary`, `frame`, `restatement_header`) and which it
+  copied from another row (`prior_tail`, `restated_request`, each with `text` and an `origin` of that
+  row's `message_uid`, stored `row_id`, `role` and `display_kind`), bound by a digest to the exact
+  text. The read verifies that record against the stored row: `status: "complete"` only when it
+  matches and every copied span names its source row; `"incomplete"` when a span is `unattributed`
+  (an older carrier embedded with no record) or lacks its source row; `"absent"` for a carrier with no
+  record (rows written before it, or text that merely looks like a carrier, such as a pasted
+  header); `"invalid"` for a malformed record or text rewritten after it; `"truncated"` on a row cut
+  to fit a page. Only the compressor writes the record (no client verb accepts `display_metadata`);
+  these display rows carry only the verified verdict, never the raw record. A reader deciding who wrote a carrier's text, such
+  as a supervisor honoring a person's stop, applies its own rules to each copied span's origin and
+  treats anything but `complete` as unknown.
   A page holds at most `limit` (1-500, default 100) rows, compaction rows included, plus up to 64 tool
   results of the call at its edge (a row's handoffs and the row itself can fall on two pages, each sent
   once), and at most 2 MiB of JSON, cut between tool groups (a tool result whose call sits on another

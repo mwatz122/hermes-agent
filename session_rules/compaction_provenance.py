@@ -1,0 +1,303 @@
+"""Producer-owned per-span provenance for compaction carriers (#162479).
+
+A compaction carrier is one stored row holding text from several authors: the compressor's summary and
+framing, and the real content of the tail row it was merged into or the in-flight request it restated.
+The row-level ``_compressed_summary`` flag cannot say which part is which, and the display projection
+(``project_compaction_message_for_display``) finds the parts by splitting on marker text a person can
+also type. A reader deciding whether a person said something (a human stop) needs the producer's own
+account of every span, bound to the exact text it describes.
+
+The ``ContextCompressor`` writes that account, the *ledger*, into the carrier's ``display_metadata``
+under :data:`COMPACTION_SPANS` at the moment it builds the text: an ordered list of spans that tiles the
+content exactly, each with its kind and, for content that came from another row, that row's
+``message_uid``, stored row id, role and display kind. A digest of the content binds the ledger to it.
+Only the producer writes the key (no client RPC accepts ``display_metadata``), and the ledger is only
+written for string content already in the form a stored read returns (sanitized, stripped), so the
+stored row verifies against what every read loads.
+
+:func:`carrier_provenance` is the read side. It never trusts the ledger: any rewrite of the content
+after the stamp, a malformed or truncated ledger, or a span the producer could not attribute turns the
+verdict into something other than ``complete``. Readers apply their own policy to each attributed
+span's original role and display kind; anything short of ``complete`` must be treated as unknown.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+from typing import Any, Mapping, MutableMapping, Optional
+
+from session_rules.turns import (
+    INFLIGHT_TASK_RESTATEMENT,
+    _INFLIGHT_TASK_REPLAY_HEADER,
+    _MERGED_PRIOR_CONTEXT_HEADER,
+    _MERGED_SUMMARY_DELIMITER,
+    _SUMMARY_END_MARKER,
+    is_compaction_summary_message,
+    message_uid_or_none,
+    sanitize_context,
+)
+
+# The ``display_metadata`` key holding the ledger. Persisted with the row, never sent to a model
+# (``display_metadata`` is persistence-only) and stripped from every display projection.
+COMPACTION_SPANS = "compaction_spans"
+LEDGER_VERSION = 1
+
+# Text the compressor wrote: the summary, its fixed framing, the in-flight restatement header.
+SUMMARY = "summary"
+FRAME = "frame"
+RESTATEMENT_HEADER = "restatement_header"
+SYNTHETIC_KINDS = frozenset({SUMMARY, FRAME, RESTATEMENT_HEADER})
+# Text copied from another row, with that row's origin: a carried tail row's content (before the summary
+# in the merged layout, after the end marker in the leading layout) and a restated in-flight request.
+PRIOR_TAIL = "prior_tail"
+RESTATED_REQUEST = "restated_request"
+ATTRIBUTED_KINDS = frozenset({PRIOR_TAIL, RESTATED_REQUEST})
+# Text the producer embedded but could not attribute (an older carrier with no ledger, say).
+UNATTRIBUTED = "unattributed"
+_KINDS = SYNTHETIC_KINDS | ATTRIBUTED_KINDS | {UNATTRIBUTED}
+
+# Verdicts. Only ``complete`` proves every span; every other one means "do not infer authorship".
+COMPLETE = "complete"
+INCOMPLETE = "incomplete"
+ABSENT = "absent"
+INVALID = "invalid"
+TRUNCATED = "truncated"
+
+_ROLES = frozenset({"user", "assistant", "tool", "system"})
+_ORIGIN_KEYS = frozenset({"message_uid", "row_id", "role", "display_kind"})
+_LEDGER_KEYS = frozenset({"v", "sha256", "spans"})
+_MAX_SPANS = 512
+
+
+@dataclass(frozen=True)
+class Span:
+    """One run of a carrier's text: its kind, the text itself, and the source row of copied text."""
+
+    kind: str
+    text: str
+    origin: Optional[Mapping[str, Any]] = None
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _loaded_form(text: str) -> bool:
+    """True when a stored read hands *text* back unchanged (``_loaded_view_content``)."""
+    return sanitize_context(text).strip() == text
+
+
+def origin_of(message: Mapping[str, Any]) -> dict[str, Any]:
+    """Where a row's text came from, as the producer holds it: durable uid, stored id, role, display kind."""
+    row_id = message.get("_row_id")
+    display_kind = message.get("display_kind")
+    return {
+        "message_uid": message_uid_or_none(message),
+        "row_id": row_id if type(row_id) is int and row_id > 0 else None,
+        "role": message.get("role") if message.get("role") in _ROLES else None,
+        "display_kind": display_kind if isinstance(display_kind, str) and display_kind else None,
+    }
+
+
+def _ledger(metadata: Any) -> Any:
+    return metadata.get(COMPACTION_SPANS) if isinstance(metadata, Mapping) else None
+
+
+def _valid_origin(origin: Any) -> bool:
+    if not isinstance(origin, Mapping) or set(origin) != _ORIGIN_KEYS:
+        return False
+    uid, row_id, display_kind = origin["message_uid"], origin["row_id"], origin["display_kind"]
+    return ((uid is None or (isinstance(uid, str) and uid != ""))
+            and (row_id is None or (type(row_id) is int and row_id > 0))
+            and origin["role"] in _ROLES
+            and (display_kind is None or (isinstance(display_kind, str) and display_kind != "")))
+
+
+def _verified_spans(content: Any, ledger: Any) -> Optional[list[Span]]:
+    """The ledger's spans with their text when it is well formed and describes exactly *content*, else None."""
+    if not isinstance(content, str) or not isinstance(ledger, Mapping) or set(ledger) != _LEDGER_KEYS:
+        return None
+    raw_spans = ledger["spans"]
+    if (ledger["v"] != LEDGER_VERSION or type(ledger["v"]) is not int or ledger["sha256"] != _digest(content)
+            or not isinstance(raw_spans, list) or not raw_spans or len(raw_spans) > _MAX_SPANS):
+        return None
+    spans, offset = [], 0
+    for raw in raw_spans:
+        if not isinstance(raw, Mapping) or raw.get("kind") not in _KINDS:
+            return None
+        kind, length = raw["kind"], raw.get("len")
+        if type(length) is not int or length < 0:
+            return None
+        if kind in ATTRIBUTED_KINDS:
+            if set(raw) != {"kind", "len", "origin"} or not _valid_origin(raw["origin"]):
+                return None
+        elif set(raw) != {"kind", "len"}:
+            return None
+        spans.append(Span(kind, content[offset:offset + length], raw.get("origin")))
+        offset += length
+    return spans if offset == len(content) else None
+
+
+def row_spans(message: Mapping[str, Any], kind: str = PRIOR_TAIL) -> Optional[tuple[Span, ...]]:
+    """*message*'s current content as spans for embedding in a carrier; None when it is not plain text.
+
+    A row with a verified ledger (an earlier carrier or restatement) keeps its own spans; a carrier
+    without one is unattributed; the producer-flagged standalone restatement splits into its header and
+    the restated request; any other row is one *kind* span attributed to the row itself."""
+    content = message.get("content")
+    if not isinstance(content, str):
+        return None
+    proven = _verified_spans(content, _ledger(message.get("display_metadata")))
+    if proven is not None:
+        return tuple(proven)
+    if is_compaction_summary_message(message):
+        return (Span(UNATTRIBUTED, content),)
+    origin = origin_of(message)
+    if origin["role"] is None:
+        return (Span(UNATTRIBUTED, content),)
+    metadata = message.get("display_metadata")
+    header = _INFLIGHT_TASK_REPLAY_HEADER + "\n"
+    if isinstance(metadata, Mapping) and metadata.get(INFLIGHT_TASK_RESTATEMENT) is True and content.startswith(header):
+        # An unstamped restatement row: its own stored id is the copy's, not the request's source row.
+        return Span(RESTATEMENT_HEADER, header), Span(RESTATED_REQUEST, content[len(header):], {**origin, "row_id": None})
+    return (Span(kind, content, origin),)
+
+
+def restated_request(source: Mapping[str, Any], text: str) -> Span:
+    """The span for *text*, an in-flight request the compressor restates from the row *source*.
+
+    A plain row is the request's own source, whatever form of it the compressor restates (the typed ask,
+    say). A row with spans (an earlier restatement or a carrier holding one) passes on the origin of its
+    one restated request with exactly this text; anything else is unattributed."""
+    spans = row_spans(source, RESTATED_REQUEST) or ()
+    metadata = source.get("display_metadata")
+    ledgered = isinstance(metadata, Mapping) and COMPACTION_SPANS in metadata
+    if len(spans) == 1 and spans[0].kind == RESTATED_REQUEST and not ledgered:
+        return Span(RESTATED_REQUEST, text, spans[0].origin)
+    matches = [span for span in spans if span.kind == RESTATED_REQUEST and span.text == text]
+    return Span(RESTATED_REQUEST, text, matches[0].origin) if len(matches) == 1 else Span(UNATTRIBUTED, text)
+
+
+def _ledger_entry(span: Span) -> dict[str, Any]:
+    if span.kind not in ATTRIBUTED_KINDS:
+        return {"kind": span.kind, "len": len(span.text)}
+    # Copied text with no usable source is written as such: the row then reads incomplete, never invalid.
+    if not _valid_origin(span.origin):
+        return {"kind": UNATTRIBUTED, "len": len(span.text)}
+    return {"kind": span.kind, "len": len(span.text), "origin": dict(span.origin)}
+
+
+def stamp(message: MutableMapping[str, Any], spans: Optional[tuple[Span, ...] | list[Span]]) -> None:
+    """Write the ledger for *spans* onto *message*, or remove a stale one.
+
+    Written only when the spans are exactly the message's string content and that content is in its
+    loaded form; otherwise any ledger the message carried is dropped, so the row reads ``absent``."""
+    metadata = message.get("display_metadata")
+    content = message.get("content")
+    if (spans and isinstance(content, str) and "".join(span.text for span in spans) == content
+            and _loaded_form(content)):
+        ledger = {"v": LEDGER_VERSION, "sha256": _digest(content), "spans": [_ledger_entry(span) for span in spans]}
+        message["display_metadata"] = {**(metadata if isinstance(metadata, Mapping) else {}), COMPACTION_SPANS: ledger}
+        return
+    if isinstance(metadata, Mapping) and COMPACTION_SPANS in metadata:
+        rest = {key: value for key, value in metadata.items() if key != COMPACTION_SPANS}
+        if rest:
+            message["display_metadata"] = rest
+        else:
+            message.pop("display_metadata", None)
+
+
+def stamp_standalone(message: MutableMapping[str, Any], summary: str) -> None:
+    """A standalone handoff row: the summary and its end marker."""
+    stamp(message, (Span(SUMMARY, summary), Span(FRAME, "\n\n" + _SUMMARY_END_MARKER)))
+
+
+def stamp_merged(message: MutableMapping[str, Any], carried: Optional[tuple[Span, ...]], summary: str, *,
+                 leading: bool) -> None:
+    """A tail row the summary was folded into; *carried* is ``row_spans`` of the row before the fold. *leading*:
+    the summary leads and the row's own text follows its end marker; otherwise the row's text is the
+    delimited prior context before the summary."""
+    if carried is None:
+        stamp(message, None)
+    elif leading:
+        stamp(message, (Span(SUMMARY, summary), Span(FRAME, "\n\n" + _SUMMARY_END_MARKER + "\n\n"), *carried))
+    else:
+        stamp(message, (Span(FRAME, _MERGED_PRIOR_CONTEXT_HEADER + "\n"), *carried,
+                        Span(FRAME, "\n\n" + _MERGED_SUMMARY_DELIMITER + "\n\n"), Span(SUMMARY, summary),
+                        Span(FRAME, "\n\n" + _SUMMARY_END_MARKER)))
+
+
+def restatement(source: Mapping[str, Any], text: str) -> tuple[Span, Span]:
+    """The restatement header and the restated request *text* (from the row *source*), as the compressor writes them."""
+    return Span(RESTATEMENT_HEADER, _INFLIGHT_TASK_REPLAY_HEADER + "\n"), restated_request(source, text)
+
+
+def stamp_restated_carrier(message: MutableMapping[str, Any], held: Optional[tuple[Span, ...]],
+                           restated: tuple[Span, Span]) -> None:
+    """A carrier (*held*: its spans before) with a restated request appended after a blank line."""
+    stamp(message, held and (*held, Span(FRAME, "\n\n"), *restated))
+
+
+def without_ledger(metadata: Any) -> Any:
+    """*metadata* as a display projection may show it: the raw ledger is never a wire field."""
+    if isinstance(metadata, Mapping) and COMPACTION_SPANS in metadata:
+        return {key: value for key, value in metadata.items() if key != COMPACTION_SPANS} or None
+    return metadata
+
+
+def _attributed(span: Span) -> bool:
+    origin = span.origin or {}
+    return span.kind in ATTRIBUTED_KINDS and origin.get("message_uid") is not None and origin.get("row_id") is not None
+
+
+def carrier_provenance(message: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """The verified provenance of a stored row, for a transcript projection; None for an ordinary row.
+
+    A row is reported when it holds a ledger or reads as a compaction carrier (by flag or content).
+    ``{"status": "absent"}``: a carrier with no ledger. ``{"status": "invalid"}``: a ledger that is
+    malformed or no longer describes the content. ``complete``/``incomplete`` add ``spans``, each
+    ``{kind, length}`` plus, for copied or unattributed text, its ``text`` and (copied) its ``origin``;
+    ``incomplete`` when any span is unattributed or lacks its source row's uid or stored id."""
+    metadata = message.get("display_metadata")
+    if not (isinstance(metadata, Mapping) and COMPACTION_SPANS in metadata):
+        return {"status": ABSENT} if is_compaction_summary_message(message) else None
+    spans = _verified_spans(message.get("content"), metadata[COMPACTION_SPANS])
+    if spans is None:
+        return {"status": INVALID}
+    complete = all(span.kind in SYNTHETIC_KINDS or _attributed(span) for span in spans)
+    wire = []
+    for span in spans:
+        item: dict[str, Any] = {"kind": span.kind, "length": len(span.text)}
+        if span.kind not in SYNTHETIC_KINDS:
+            item["text"] = span.text
+        if span.kind in ATTRIBUTED_KINDS:
+            item["origin"] = dict(span.origin or {})
+        wire.append(item)
+    return {"status": COMPLETE if complete else INCOMPLETE, "spans": wire}
+
+
+__all__ = [
+    "ABSENT",
+    "ATTRIBUTED_KINDS",
+    "COMPACTION_SPANS",
+    "COMPLETE",
+    "FRAME",
+    "INCOMPLETE",
+    "INVALID",
+    "LEDGER_VERSION",
+    "PRIOR_TAIL",
+    "RESTATED_REQUEST",
+    "RESTATEMENT_HEADER",
+    "SUMMARY",
+    "SYNTHETIC_KINDS",
+    "TRUNCATED",
+    "UNATTRIBUTED",
+    "Span",
+    "carrier_provenance",
+    "origin_of",
+    "restated_request",
+    "row_spans",
+    "stamp",
+    "without_ledger",
+]

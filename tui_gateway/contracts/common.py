@@ -168,6 +168,43 @@ class ToolLabel(Payload):
     preview: str = ""
 
 
+class CompactionSpanOrigin(Payload):
+    """The stored row a carrier span's text was copied from, as the compressor held it."""
+
+    # The logical message's durable id (``messages.message_uid``), null when the row never had one.
+    message_uid: str | None
+    # The stored row the text was copied from (an archived copy keeps the message's text), null when
+    # the compressor did not hold it.
+    row_id: int | None
+    role: Literal['user', 'assistant', 'tool', 'system']
+    display_kind: str | None
+
+
+class CompactionSpan(Payload):
+    """One run of a carrier's stored text, in order; the runs tile it exactly. ``summary``, ``frame``
+    and ``restatement_header`` are text the compressor wrote (no ``text`` on the wire); ``prior_tail``
+    (a carried row's content) and ``restated_request`` (an unfinished request restated after the
+    handoff) were copied from ``origin``; ``unattributed`` text was embedded with no known source."""
+
+    kind: Literal['summary', 'frame', 'restatement_header', 'prior_tail', 'restated_request', 'unattributed']
+    length: int
+    text: str | None = None
+    origin: CompactionSpanOrigin | None = None
+
+
+class CompactionProvenance(Payload):
+    """``session_rules.compaction_provenance.carrier_provenance``: the compressor's own account of a
+    compaction carrier (or restatement) row, verified against the stored text when read. Only
+    ``complete`` attributes every span (each copied span names its source row's uid and id).
+    ``incomplete``: a span is unattributed or lacks its source row. ``absent``: a carrier with no
+    account (older rows, layouts the compressor does not attribute). ``invalid``: the account is
+    malformed or no longer matches the stored text. ``truncated``: the row was cut to fit a page.
+    Treat anything but ``complete`` as unknown authorship."""
+
+    status: Literal['complete', 'incomplete', 'absent', 'invalid', 'truncated']
+    spans: list[CompactionSpan] | None = None
+
+
 class TranscriptMessage(OpenModel):
     """One transcript row as the gateway PROJECTS it for renderers (``session_history._project_history``):
     ``text``, display-only ``timestamp`` / ``display_kind`` / ``display_metadata``, the durable ``row_id``
@@ -187,6 +224,9 @@ class TranscriptMessage(OpenModel):
     args: dict[str, JsonValue] | None = None
     labels: list[ToolLabel] | None = None
     reasoning: str | None = None
+    # A row that holds or reads as a compaction carrier: which of its text the compressor wrote and
+    # which came from which stored row (``CompactionProvenance``).
+    compaction_provenance: CompactionProvenance | None = None
 
 
 class SubagentStatus(WireEnum):
