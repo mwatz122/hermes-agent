@@ -84,11 +84,17 @@ class Span:
 
 
 def _digest(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    # ``surrogatepass``: a read never raises on text a stamp would have refused (``_loaded_form``).
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _loaded_form(text: str) -> bool:
-    """True when a stored read hands *text* back unchanged (``_loaded_view_content``)."""
+    """True when a stored read hands *text* back unchanged (``_loaded_view_content``). A lone surrogate
+    (scraped tool output, a broken model reply) never does: the store writes it as U+FFFD."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
     return sanitize_context(text).strip() == text
 
 
@@ -200,12 +206,13 @@ def _ledger_entry(span: Span) -> dict[str, Any]:
 def stamp(message: MutableMapping[str, Any], spans: Optional[tuple[Span, ...] | list[Span]]) -> None:
     """Write the ledger for *spans* onto *message*, or remove a stale one.
 
-    Written only when the spans are exactly the message's string content and that content is in its
-    loaded form; otherwise any ledger the message carried is dropped, so the row reads ``absent``."""
+    Written only when the spans are exactly the message's string content, that content is in its loaded
+    form and the spans fit a read's limit; otherwise any ledger the message carried is dropped, so the row
+    reads ``absent``. Never raises: a compaction must not fail over its provenance."""
     metadata = message.get("display_metadata")
     content = message.get("content")
-    if (spans and isinstance(content, str) and "".join(span.text for span in spans) == content
-            and _loaded_form(content)):
+    if (spans and len(spans) <= _MAX_SPANS and isinstance(content, str)
+            and "".join(span.text for span in spans) == content and _loaded_form(content)):
         ledger = {"v": LEDGER_VERSION, "sha256": _digest(content), "spans": [_ledger_entry(span) for span in spans]}
         message["display_metadata"] = {**(metadata if isinstance(metadata, Mapping) else {}), COMPACTION_SPANS: ledger}
         return
@@ -321,9 +328,14 @@ __all__ = [
     "UNATTRIBUTED",
     "Span",
     "carrier_provenance",
+    "imported_display_metadata",
     "origin_of",
     "restated_request",
+    "restatement",
     "row_spans",
     "stamp",
+    "stamp_merged",
+    "stamp_restated_carrier",
+    "stamp_standalone",
     "without_ledger",
 ]

@@ -636,7 +636,7 @@ def _prune_shadowed_checkpoints(holder: StoreHolder, conn, session_id: str, live
 
 def _drop_shadowed_checkpoint_rows(holder: StoreHolder, conn, session_id: str, carrier_row_id: int) -> int:
     """Rewrite older active assistant rows so only the row *carrier_row_id* keeps a ``type: "compaction"``
-    checkpoint (durable twin of ``context_compressor.drop_shadowed_checkpoints``). Under native compaction
+    checkpoint (durable twin of ``native_compaction.drop_shadowed_checkpoints``). Under native compaction
     every assistant response re-persists a ~120 KB checkpoint the wire builder will never replay once a
     newer one lands, and local compaction — the only other prune site — rarely fires (#102374).
     Non-checkpoint items stay; returns rows rewritten."""
