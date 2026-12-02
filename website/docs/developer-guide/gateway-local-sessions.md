@@ -237,10 +237,12 @@ listener keeps working.
   which spans of the stored text it wrote (`summary`, `frame`, `restatement_header`,
   `todo_snapshot`) and which it
   copied from another row (`prior_tail`, `restated_request`, each with `text` and an `origin` of that
-  row's `message_uid`, stored `row_id`, `role` and `display_kind`), bound by a digest to the exact
-  text. The read verifies that record against the stored row: `status: "complete"` only when it
-  matches and every copied span names its source row; `"incomplete"` when a span is `unattributed`
-  (an older carrier embedded with no record) or lacks its source row; `"absent"` for a carrier or
+  message's `message_uid`, the stored `row_id` it was copied from when compaction held one (a
+  messaging-gateway replay or a turn not yet stored holds none: `null`), `role` and `display_kind`),
+  bound by a digest to the exact text. The read verifies that record against the stored row:
+  `status: "complete"` only when it matches and every copied span names its source message's uid;
+  `"incomplete"` when a span is `unattributed` (an older carrier embedded with no record) or lacks
+  that uid; `"absent"` for a carrier or
   restatement with no record (rows written before it, one the compressor could not stamp, such as a
   multimodal request or text a stored read would strip, or text that merely looks like a carrier or
   opens with a pasted restatement header); `"invalid"` for a malformed record or text rewritten after it; `"truncated"` on a row cut
@@ -249,14 +251,15 @@ listener keeps working.
   drops the record (an imported row reads `absent` or is no carrier); a `/branch` copies stored
   rows with their records, and a rotating compaction carries rows into the child session, so origins
   can name a parent session's rows the text came from. A row the compressor folded from several rows,
-  or one holding a todo snapshot it has no record for, is `unattributed`. At the commit boundary
+  one holding a todo snapshot it has no record for, or one marked `compaction_written` (below) is
+  `unattributed` when a later carrier or anchor embeds it, never a person's. At the commit boundary
   every user or assistant row compaction wrote or rewrote without a record that verifies (the
   continuation placeholder, a steer copied in as the person's last ask, a row salvage cut, any row
   holding a record that no longer verifies) is marked `compaction_written` and reads `absent`; rows
   carried unchanged stay ordinary rows. Every row the todo fold or the anchor writes into is marked
   too, as is the row `/compress here N` folds its kept tail onto, so a person's next message the
-  pre-call repair folds into such a row reads `absent`: the row then holds both. A person's own text
-  the todo fold stamped before the row's first write names that row's stored id as its source. These
+  pre-call repair folds into such a row reads `absent`: the row then holds both. The mark rides the
+  messaging gateway's history replay with the record, so the next compaction keeps it. These
   display rows carry only the verified verdict; the raw
   `display_metadata.compaction_spans` that other surfaces return with stored rows (such as
   `session.resume`'s `messages`) is unverified and is not provenance. A reader deciding who wrote a carrier's text, such
