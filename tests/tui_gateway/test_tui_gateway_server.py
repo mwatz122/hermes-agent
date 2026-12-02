@@ -2840,9 +2840,7 @@ def test_history_to_messages_preserves_live_ask_without_compaction_scaffolding()
                 "reasoning": "internal compaction reasoning",
             }
         ]
-    ) == [{"role": "user", "text": "test the browser controller",
-           # No span ledger from the compressor: nothing proven about who wrote it (#162479).
-           "compaction_provenance": {"status": "absent"}}]
+    ) == [{"role": "user", "text": "test the browser controller", "compaction_provenance": {"status": "absent"}}]
 
 
 def test_history_to_messages_unwraps_merged_assistant_carrier():
