@@ -49,5 +49,5 @@ def test_the_fallback_summary_over_scraped_surrogates_compacts():
     with patch.object(cc, "call_llm", _unavailable):
         compacted = _make_compressor().compress(turn, current_tokens=90_000, force=True)
 
-    assert compacted
+    assert any(_has_surrogate(m) for m in compacted)
     assert not [m for m in _ledgered(compacted) if _has_surrogate(m)]

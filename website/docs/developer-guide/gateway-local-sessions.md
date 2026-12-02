@@ -238,9 +238,10 @@ listener keeps working.
   row's `message_uid`, stored `row_id`, `role` and `display_kind`), bound by a digest to the exact
   text. The read verifies that record against the stored row: `status: "complete"` only when it
   matches and every copied span names its source row; `"incomplete"` when a span is `unattributed`
-  (an older carrier embedded with no record) or lacks its source row; `"absent"` for a carrier with no
-  record (rows written before it, or text that merely looks like a carrier, such as a pasted
-  header); `"invalid"` for a malformed record or text rewritten after it; `"truncated"` on a row cut
+  (an older carrier embedded with no record) or lacks its source row; `"absent"` for a carrier or
+  restatement with no record (rows written before it, one the compressor could not stamp, such as a
+  multimodal request or text a stored read would strip, or text that merely looks like a carrier or
+  opens with a pasted restatement header); `"invalid"` for a malformed record or text rewritten after it; `"truncated"` on a row cut
   to fit a page. The digest proves only that the text is unchanged; the record is trusted because
   only the compressor writes it: no client verb accepts `display_metadata`, and a session import
   drops the record (an imported row reads `absent` or is no carrier); a `/branch` copies stored
