@@ -1123,12 +1123,6 @@ def _build_replay_entry(
     providers.
     """
     entry: dict[str, Any] = {"role": role, "content": content}
-    # The stored row's type, as every other history reload keeps it (tool rows already pass through whole): a
-    # heartbeat or goal prompt stays a notification, never taken for the person's ask (compaction anchors,
-    # restatements and their provenance, #162479), and a compaction re-inserting the row keeps its type.
-    # Persistence-only: stripped from every model request.
-    if isinstance(msg.get("display_kind"), str) and msg["display_kind"]:
-        entry["display_kind"] = msg["display_kind"]
     # api_content sidecar keeps the request prefix byte-stable — ONLY if this pipeline did not rewrite
     # content. The caller renders timestamps AFTER this check so a stamp alone never drops the sidecar.
     _sidecar = msg.get("api_content")
