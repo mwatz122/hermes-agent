@@ -1105,7 +1105,7 @@ class SessionRepository(Protocol):
     # ── reads ──
 
     def get(self, session_id: SessionId, *, compact_rows: bool = False) -> Optional[SessionRecord]:
-        """The row, after queued usage is flushed; on a thread running an asyncio event loop the read does not wait for the usage writer and sees the committed totals. ``compact_rows``: the ``COMPACT_EXCLUDED_COLUMNS`` are not read (``system_prompt`` and ``system_prompt_hash`` are None, ``git_metadata_generation`` 0) and ``tool_names`` is the stored cell, as on a listing row; the read never waits for queued usage. For readers of identity columns across many rows."""
+        """The row, after queued usage is flushed; on a thread running an asyncio event loop the read does not wait for the usage writer and sees the committed totals. ``compact_rows``: the ``COMPACT_EXCLUDED_COLUMNS`` are not read (``system_prompt`` and ``system_prompt_hash`` are None, ``git_metadata_generation`` 0) and ``tool_names`` is the stored cell, as on a listing row; the read never waits for queued usage, so what that usage writes may be stale (the usage totals, and the ``model`` and billing route a first delta fills on a row that has none). For readers of identity columns across many rows."""
         ...
 
     def owns_session(self, session_id: SessionId) -> bool:

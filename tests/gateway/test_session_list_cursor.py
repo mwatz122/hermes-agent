@@ -133,7 +133,7 @@ async def test_cursor_and_query_refusals(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_stored_page_reads_no_prompt_storage_for_the_rows_it_examines(tmp_path, monkeypatch):
-    # agent-home #1131: a full row read resolves the system prompt and tool names (hundreds of KB a row on a
+    # A full row read resolves the system prompt and tool names (hundreds of KB a row on a
     # long-lived store) for every row a page examines, so a large profile's page answered after its client's
     # deadline. The listing reads identity columns only; what it returns is unchanged.
     from persistence.sqlite._holder import StoreHolder

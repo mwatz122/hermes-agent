@@ -1,5 +1,5 @@
 """Contract cases for ``SessionRepository.get(compact_rows=True)``: the row a listing reads for every session it
-examines, without the prompt storage a full ``get`` resolves (agent-home #1131).
+examines, without the prompt storage a full ``get`` resolves.
 
 Every case seeds through ``SessionRepository.create`` / ``update_system_prompt`` / ``end`` and observes through
 ``SessionRepository.get``.
