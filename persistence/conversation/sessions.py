@@ -385,7 +385,7 @@ class NewSession:
 
 @dataclass(frozen=True, slots=True)
 class SessionRecord:
-    """One full ``sessions`` row. ``system_prompt`` and ``tool_pin`` are the resolved snapshots, except that ``tool_pin`` is resolved only in ``get``: listing, cron and title reads carry its unresolved content hash, so ``tool_pin`` is ``None`` there; ``origin`` is the parsed ``origin_json``; ``lineage_kind``, ``reset_from`` and ``branched_from`` are read from the ``model_config`` markers; a stored ``model_config`` cell that does not decode reads ``{}`` with ``model_config_corrupt`` set. Counter columns (``int`` as every verb writes them) carry the stored cell as read, never coerced: a damaged row's text or real cell reads as stored. ``model_config_json``, ``origin_json`` and ``tool_names`` are the stored cells as the read returned them (``tool_names`` is the resolved pin text on ``get``, the content hash elsewhere).
+    """One full ``sessions`` row. ``system_prompt`` and ``tool_pin`` are the resolved snapshots, except that ``tool_pin`` is resolved only in a full ``get``: ``get(compact_rows=True)``, listing, cron and title reads carry its unresolved content hash, so ``tool_pin`` is ``None`` there; ``origin`` is the parsed ``origin_json``; ``lineage_kind``, ``reset_from`` and ``branched_from`` are read from the ``model_config`` markers; a stored ``model_config`` cell that does not decode reads ``{}`` with ``model_config_corrupt`` set. Counter columns (``int`` as every verb writes them) carry the stored cell as read, never coerced: a damaged row's text or real cell reads as stored. ``model_config_json``, ``origin_json`` and ``tool_names`` are the stored cells as the read returned them (``tool_names`` is the resolved pin text on a full ``get``, the content hash elsewhere).
 
     ``as_session_row()`` emits the store's session row dict: every column of :data:`SESSION_ROW_COLUMNS` in order with its stored cell (flags as ``0``/``1``, ``title_source`` as its stored string), then ``_reset_from`` and ``_branched_from`` when the config names them.
     """
@@ -1105,7 +1105,7 @@ class SessionRepository(Protocol):
     # ── reads ──
 
     def get(self, session_id: SessionId, *, compact_rows: bool = False) -> Optional[SessionRecord]:
-        """The row, after queued usage is flushed; on a thread running an asyncio event loop the read does not wait for the usage writer and sees the committed totals. ``compact_rows``: the ``COMPACT_EXCLUDED_COLUMNS`` are not read (``system_prompt`` and ``system_prompt_hash`` are None, ``git_metadata_generation`` 0) and ``tool_names`` is the stored cell, as on a listing row; the read never waits for queued usage, so what that usage writes may be stale (the usage totals, and the ``model`` and billing route a first delta fills on a row that has none). For readers of identity columns across many rows."""
+        """The row, after queued usage is flushed; on a thread running an asyncio event loop the read does not wait for the usage writer and sees the committed totals. ``compact_rows``: the ``COMPACT_EXCLUDED_COLUMNS`` are not read (``system_prompt`` and ``system_prompt_hash`` are None, ``git_metadata_generation`` 0) and ``tool_names`` is the stored cell with ``tool_pin`` None, as on a listing row; the read never waits for queued usage, so what that usage writes may be stale (the usage totals, and the ``model`` and billing route a first delta fills on a row that has none). For readers of identity columns across many rows."""
         ...
 
     def owns_session(self, session_id: SessionId) -> bool:
