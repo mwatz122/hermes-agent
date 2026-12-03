@@ -730,26 +730,37 @@ def _compression_tip_on(holder: StoreHolder, conn, session_id: str) -> str:
     return _walk_compression_chain(session_id, lambda current: conn.execute(_CHAIN_STEP_SQL, (current,)).fetchone())[-1]
 
 
+_LINEAGE_COLUMNS = "id, parent_session_id, end_reason, source, model_config"
+_LINEAGE_ROW_SQL = f"SELECT {_LINEAGE_COLUMNS} FROM sessions WHERE id = ?"
+_LINEAGE_CHILDREN_SQL = f"SELECT {_LINEAGE_COLUMNS} FROM sessions WHERE parent_session_id = ? ORDER BY started_at ASC"
+
+
+def _lineage_row(holder: StoreHolder, session_id: str) -> Optional[dict[str, Any]]:
+    """The columns the compression walk and the fork check read. A full ``get_session`` copies each row's
+    resolved prompts, and the stored session listing walks a lineage per messaging row.
+    Plain ``_read_one`` so the worker receipt view (``persistence/sqlite/workers/_compression.py``) can run it."""
+    row = holder._read_one(_LINEAGE_ROW_SQL, (session_id,))
+    return dict(row) if row else None
+
+
 def _is_compression_child_row(holder: StoreHolder, child: dict[str, Any]) -> bool:
-    from persistence.sqlite.conversation._store.sessions import get_session
     parent_id = child.get("parent_session_id")
     # A reset fork of a compression-ended parent is its own conversation, not the continuation (#114271).
     if not parent_id or _is_explicit_fork_child_row(holder, child, include_reset=True):
         return False
-    parent = get_session(holder, parent_id)
+    parent = _lineage_row(holder, parent_id)
     return bool(parent and parent.get("end_reason") == "compression")
 
 
 def get_compression_lineage(holder: StoreHolder, session_id: str) -> list[str]:
     """Return compression ancestors through tip in chronological order."""
-    from persistence.sqlite.conversation._store.sessions import get_session
-    session = get_session(holder, session_id)
+    session = _lineage_row(holder, session_id)
     if not session or _is_explicit_fork_child_row(holder, session):
         return [session_id] if session else []
     root = session
     ancestors = {root["id"]}
     while _is_compression_child_row(holder, root):
-        parent = get_session(holder, root["parent_session_id"])
+        parent = _lineage_row(holder, root["parent_session_id"])
         if not parent or parent["id"] in ancestors:
             break
         root = parent
@@ -758,12 +769,7 @@ def get_compression_lineage(holder: StoreHolder, session_id: str) -> list[str]:
     seen = {root["id"]}
     current = root
     while current.get("end_reason") == "compression":
-        rows = holder._read_all(
-            """
-                SELECT * FROM sessions
-                WHERE parent_session_id = ?
-                ORDER BY started_at ASC
-                """, (current["id"],))
+        rows = holder._read_all(_LINEAGE_CHILDREN_SQL, (current["id"],))
         next_child = next((dict(row) for row in rows if _is_compression_child_row(holder, dict(row))), None)
         if not next_child or next_child["id"] in seen:
             break

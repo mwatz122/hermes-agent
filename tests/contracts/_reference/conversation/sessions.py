@@ -10,6 +10,7 @@ Retirement fencing: the delete verbs commit through the scope's shared :class:`A
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 import json
 import threading
@@ -628,10 +629,15 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
 
     # ── reads ─────────────────────────────────────────────────────────────
 
-    def get(self, session_id: SessionId) -> Optional[SessionRecord]:
+    def get(self, session_id: SessionId, *, compact_rows: bool = False) -> Optional[SessionRecord]:
         scope = self._backend.scope
         row = self._table(scope).get(session_id)
-        return None if row is None else self._record(scope, row)
+        if row is None:
+            return None
+        if compact_rows:
+            return dataclasses.replace(self._record(scope, row, resolve_tool_pin=False),
+                                       system_prompt=None, system_prompt_hash=None, git_metadata_generation=0)
+        return self._record(scope, row)
 
     def records_created_surface(self) -> bool:
         return True

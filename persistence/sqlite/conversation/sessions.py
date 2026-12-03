@@ -48,6 +48,7 @@ from ._store.sessions import (
     backfill_acp_session_cwd, backfill_null_session_profiles, backfill_repo_roots,
     clear_session_activity_labels, count_empty_sessions, create_session, declared_scope_identity, delete_empty_sessions,
     delete_session, delete_session_if_empty, delete_sessions, discard_unadmitted_session, end_session, get_session,
+    get_session_compact,
     get_session_delete_targets, get_session_list_row, get_session_model_config_value, list_recent_sessions_bounded,
     list_sessions_rich, patch_session_model_config, promote_to_session_reset, publish_session_git_metadata,
     reopen_session, resolve_session_id, retire_undrained_queue_rows, search_sessions, session_count,
@@ -689,10 +690,10 @@ class SQLiteSessionRepository:
 
     # ── reads ──
 
-    def get(self, session_id: SessionId) -> Optional[SessionRecord]:
+    def get(self, session_id: SessionId, *, compact_rows: bool = False) -> Optional[SessionRecord]:
         holder = self._store.holder()
         with refusals(holder, session_id):
-            row = get_session(holder, session_id)
+            row = (get_session_compact if compact_rows else get_session)(holder, session_id)
         return session_record(row) if row else None
 
     def owns_session(self, session_id: SessionId) -> bool:

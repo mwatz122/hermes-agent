@@ -123,3 +123,45 @@ async def test_a_bundled_plugin_platform_conversation_is_listed_and_resumes(tmp_
     assert 'plugin-chat' in {row['id'] for row in listed['result']['sessions']}, listed
     resumed = await native.dispatch({'id': 2, 'method': 'session.resume', 'params': {'session_id': 'plugin-chat'}})
     assert 'result' in resumed, resumed
+
+
+@pytest.mark.asyncio
+async def test_a_stored_page_reads_no_prompt_storage_for_its_messaging_rows(tmp_path, monkeypatch):
+    # The mount check and its lineage walk read each messaging row in full, resolving
+    # the system prompt (hundreds of KB a row on a long-lived store) for every row a page examines.
+    from gateway.session_controls import AuthorityConnection
+    from persistence.sqlite._holder import StoreHolder
+
+    authority, db = await _owner(tmp_path, monkeypatch)
+    for n in range(4):
+        _messaging_row(db, f'tg-{n}', f'12{n}')
+    _messaging_row(db, 'tg-root', '130')
+    root = session_row(db, 'tg-root')
+    seed_session(db, 'tg-tip', 'telegram', model='m', user_id='111', parent_session_id='tg-root',
+                 session_key=root['session_key'], chat_id='130', chat_type='dm', origin_json=root['origin_json'])
+    raw_holder(db)._execute_write(
+        lambda conn: conn.execute("UPDATE sessions SET end_reason='compression' WHERE id='tg-root'"))
+    for sid in ('tg-0', 'tg-1', 'tg-2', 'tg-3', 'tg-root', 'tg-tip'):
+        db.sessions.update_system_prompt(sid, f'{sid} system prompt ' * 4096)
+    native = AuthorityConnection(authority, object(), {'provider': 'local', 'user_id': 'native',
+                                                       'profile_id': str(tmp_path), 'instance_id': 'owner'},
+                                 operator=True)
+    statements = []
+    for name in ('_read_one', '_read_all'):
+        original = getattr(StoreHolder, name)
+
+        def spy(self, sql, params=(), _original=original):
+            statements.append(sql)
+            return _original(self, sql, params)
+        monkeypatch.setattr(StoreHolder, name, spy)
+    try:
+        for include_hidden in (False, True):
+            listed = await native.dispatch({'id': 1, 'method': 'session.list',
+                                            'params': {'scope': 'stored', 'picker': True,
+                                                       'include_hidden': include_hidden}})
+            assert sorted(row['id'] for row in listed['result']['sessions']) == [
+                'tg-0', 'tg-1', 'tg-2', 'tg-3', 'tg-root']
+    finally:
+        await native.close()
+    assert statements
+    assert not [sql for sql in statements if 'system_prompts' in sql]
