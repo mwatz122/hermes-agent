@@ -8,10 +8,10 @@ import pytest
 
 
 @asynccontextmanager
-async def _stored(tmp_path, monkeypatch, rows, cwd=None):
+async def _stored(tmp_path, monkeypatch, rows, cwd=None, prompt=None):
     """A native reader over old local rows *rows*: ``(id, title, offered)``, oldest first. A row that is not
     offered belongs to another profile, so the stored listing reads it from storage and skips it.
-    *cwd*: the folder the rows ran in (default: *tmp_path*)."""
+    *cwd*: the folder the rows ran in (default: *tmp_path*). *prompt*: each row's stored system prompt."""
     from gateway import run
     from gateway.config import GatewayConfig
     from gateway.session import SessionStore
@@ -27,6 +27,8 @@ async def _stored(tmp_path, monkeypatch, rows, cwd=None):
         seed_session(db, sid, 'cli', title=title or None, model='m', cwd=cwd or str(tmp_path),
                      profile_name=None if offered else 'other')
         seed_messages(db, sid, {'role': 'user', 'content': f'{sid} question'})
+        if prompt is not None:
+            db.sessions.update_system_prompt(sid, prompt)
         db.sessions.end(sid, 'cli_exit')
     runner = SimpleNamespace(session_store=store, adapters={}, _draining=False,
                              _cached_agent_for=lambda route: None)
@@ -127,3 +129,29 @@ async def test_cursor_and_query_refusals(tmp_path, monkeypatch):
         for params in refused:
             reply = await listing(**params)
             assert reply['error']['data']['reason'] == 'invalid_params', (params, reply)
+
+
+@pytest.mark.asyncio
+async def test_a_stored_page_reads_no_prompt_storage_for_the_rows_it_examines(tmp_path, monkeypatch):
+    # agent-home #1131: a full row read resolves the system prompt and tool names (hundreds of KB a row on a
+    # long-lived store) for every row a page examines, so a large profile's page answered after its client's
+    # deadline. The listing reads identity columns only; what it returns is unchanged.
+    from persistence.sqlite._holder import StoreHolder
+    rows = [(f's{n:03}', f'chat {n}', n % 4 != 1) for n in range(30)]
+    statements = []
+    for name in ('_read_one', '_read_all'):
+        original = getattr(StoreHolder, name)
+
+        def spy(self, sql, params=(), _original=original):
+            statements.append(sql)
+            return _original(self, sql, params)
+        monkeypatch.setattr(StoreHolder, name, spy)
+    async with _stored(tmp_path, monkeypatch, rows, prompt='system prompt ' * 4096) as listing:
+        statements.clear()
+        for include_hidden in (False, True):
+            reply = await listing(scope='stored', picker=True, include_hidden=include_hidden)
+            assert sorted(row['id'] for row in reply['result']['sessions']) == sorted(
+                sid for sid, _title, offered in rows if offered)
+            assert {row['model'] for row in reply['result']['sessions']} == {'m'}
+    assert statements
+    assert not [sql for sql in statements if 'system_prompts' in sql]

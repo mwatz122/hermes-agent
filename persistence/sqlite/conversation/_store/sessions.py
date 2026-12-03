@@ -815,6 +815,18 @@ def get_session(holder: StoreHolder, session_id: str) -> Optional[dict[str, Any]
     return _session_row_dict(row) if row else None
 
 
+def get_session_compact(holder: StoreHolder, session_id: str) -> Optional[dict[str, Any]]:
+    """The row without its prompt storage (the ``compact_rows`` projection) and without the usage flush.
+
+    ``get_session`` resolves the system prompt and tool names through ``system_prompts``, a copy of
+    hundreds of KB per row on a long-lived store, and waits up to the flush budget for queued usage. A
+    listing that reads every row's identity (``gateway/session_listing.py``) paid both per row and
+    answered after its clients' deadlines (agent-home #1131). Usage totals may be stale by queued deltas."""
+    row = holder._read_one(
+        f"SELECT {_compact_session_cols(holder.db_path.parent)} FROM sessions s WHERE s.id = ?", (session_id,))
+    return _session_row_dict(row) if row else None
+
+
 def get_session_list_row(holder: StoreHolder, session_id: str) -> Optional[dict[str, Any]]:
     """Picker columns only: the live listing skips ``get_session``'s prompt/tool JOIN and flush."""
     row = holder._read_one(
