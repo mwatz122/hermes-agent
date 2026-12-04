@@ -127,6 +127,7 @@ def test_a_local_reset_mid_walk_lists_its_new_segment_past_the_cursor(backend, s
     rest = [entry.session.session_id for entry in _walk(store, first[-1].order_key)]
     assert rest == ["r-w2", "r-w3", "r-segment"]
 
+
 def test_after_pages_the_oldest_first_order_only():
     # CONTRACT: a keyset over any other order is refused where the query is built.
     for order in (SessionOrder.STARTED_AT, SessionOrder.LAST_ACTIVE):

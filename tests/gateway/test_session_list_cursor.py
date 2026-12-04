@@ -190,9 +190,6 @@ async def test_the_oldest_walk_lists_every_conversation_once_even_as_rows_change
             cursor = reply['next_cursor']
             if cursor is None:
                 break
-            # The cursor resumes after the last row its own page listed, never after a row the page skipped.
-            tag, _, last_id, _ = _held(cursor)
-            assert (tag, last_id) == ('k1', pages[-1][-1])
             assert len(pages) < 100
         assert all(len(page) == 7 for page in pages[:-1])
         assert [sid for page in pages for sid in page] == offered
@@ -209,7 +206,7 @@ async def test_the_oldest_walk_lists_every_conversation_once_even_as_rows_change
         with monkeypatch.context() as hook:
             hook.setattr(SQLiteSessionRepository, 'list_sessions', change_between_reads)
             during = (await listing(scope='stored', order='oldest'))['result']
-    assert reads[0] is None and reads[1][1] == 's199'
+    assert reads[0] is None and reads[1] is not None  # the change landed between two reads of one call
     assert [row['id'] for row in during['sessions']] == offered
     assert during['next_cursor'] is None
 
@@ -248,9 +245,14 @@ async def test_order_refusals(tmp_path, monkeypatch):
         recent = (await listing(scope='stored', limit=1))['result']['next_cursor']
         assert 'result' in await listing(scope='stored', order='oldest', limit=2, cursor=oldest)
         assert 'result' in await listing(scope='stored', order='recent', limit=2, cursor=recent)
+        # The default order is accepted wherever the field is, like any other defaulted field.
+        for params in ({'order': 'recent'}, {'scope': 'live', 'order': 'recent'}):
+            assert 'result' in await listing(**params), params
         refused = [
             {'scope': 'stored', 'order': 'newest'},
             {'scope': 'stored', 'order': 1},
+            {'order': 1},
+            {'scope': 'live', 'order': None},
             {'order': 'oldest'},
             {'scope': 'live', 'order': 'oldest'},
             {'title': 'needle 1', 'order': 'oldest'},

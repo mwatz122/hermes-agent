@@ -204,8 +204,8 @@ listener keeps working.
     page. The live scope is not paged: its result carries no `next_cursor`.
   - A cursor is valid only with the `workspace`, `query`, `include_hidden` and `order` of the call
     that returned it; `limit` and `picker` may change between pages. Any other cursor, a cursor this
-    method did not issue, or `query` / `cursor` / `order` with the live scope or with `title` answers
-    `invalid_params`.
+    method did not issue, or `query` / `cursor` / `order: "oldest"` with the live scope or with `title`
+    answers `invalid_params` (`order: "recent"`, the default, is accepted anywhere).
   - `order: "recent"` (the default) is the picker's order: last activity, newest first. On an
     unchanged store, following `next_cursor` to `null` lists every conversation once, in the order one
     unpaged read would. The store can change between calls, and between the storage reads inside one

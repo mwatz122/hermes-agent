@@ -48,10 +48,11 @@ class _OffsetWalk:
 class _KeyWalk:
     """``order: "oldest"``: the stored ``(started_at, id)``, oldest first (``SessionOrder.STARTED_AT_ASC``), resumed
     after the key of the last row examined, exactly as stored (``SessionListEntry.order_key``). No write moves that
-    key, so activity, hiding, archiving or deleting a row never makes a walk skip another one, and a conversation
-    started (or a local lineage reset) mid-walk sorts after it, as long as the host clock that stamps a new row's
-    start does not step backward. A key storage cannot hand back to compare against (a damaged cell) ends the call
-    with ``storage_unavailable`` rather than a walk that restarts or skips."""
+    key, so activity, hiding, archiving or deleting a row never makes a walk skip another one, and a local lineage
+    reset mid-walk stamps its new segment after it (inside the reset's write), as long as the host clock does not
+    step backward. A conversation that becomes listable mid-walk (a new, imported or recovered row, whose start may
+    predate the cursor) may or may not appear. A key storage cannot hand back to compare against (a damaged cell)
+    ends the call with ``storage_unavailable`` rather than a walk that restarts or skips."""
 
     tag, order = 'k1', 'STARTED_AT_ASC'
 
@@ -103,12 +104,15 @@ _WALKS = {'recent': _OffsetWalk, 'oldest': _KeyWalk}
 
 
 def check_page_params(params):
-    """``query``, ``cursor`` and ``order`` filter and page the stored listing only; anything else is
-    ``invalid_params``. ``query`` matches in the ``recent`` order only."""
+    """``query``, ``cursor`` and ``order: "oldest"`` filter and page the stored listing only; anything else is
+    ``invalid_params``. ``order: "recent"`` is the default, so any scope takes it. ``query`` matches in the
+    ``recent`` order only."""
     query, cursor, order = params.get('query'), params.get('cursor'), params.get('order')
-    if 'order' in params and order is None:
-        raise AuthorityRefusal('invalid_params', field='order')  # the contract types it a string, never null
-    given = [name for name, value in (('query', query), ('cursor', cursor), ('order', order)) if value is not None]
+    if 'order' in params and not (isinstance(order, str) and order in _WALKS):
+        raise AuthorityRefusal('invalid_params', field='order')  # the contract types it 'recent' | 'oldest'
+    given = [name for name, value in (('query', query), ('cursor', cursor)) if value is not None]
+    if order == 'oldest':
+        given.append('order')
     if not given:
         return
     if params.get('scope') != 'stored' or 'title' in params:
@@ -117,8 +121,6 @@ def check_page_params(params):
         raise AuthorityRefusal('invalid_params', field='query')
     if cursor is not None and not isinstance(cursor, str):
         raise AuthorityRefusal('invalid_params', field='cursor')
-    if order is not None and (not isinstance(order, str) or order not in _WALKS):
-        raise AuthorityRefusal('invalid_params', field='order')
     if order == 'oldest' and query is not None:
         raise AuthorityRefusal('invalid_params', field='query')
 
