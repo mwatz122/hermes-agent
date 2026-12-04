@@ -150,7 +150,7 @@ def _checked_entry(authority, receipt, source, route):
     if (entry.session_key != route
             or entry.origin.to_dict() != source.to_dict()):
         raise ValueError('entry mismatch')
-    row = authority_persistence(authority).sessions.get(entry.session_id)
+    row = authority_persistence(authority).sessions.metadata(entry.session_id)
     if row is None or (row.session_key, row.chat_id, row.user_id) != (route, source.chat_id, source.user_id):
         raise ValueError('stored identity mismatch')
     return entry
