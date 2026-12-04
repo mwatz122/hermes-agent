@@ -330,3 +330,30 @@ def test_the_gateway_compress_mutation_seals_a_plugin_engines_rows():
     recap, _, status = compressed
     assert cp.carrier_provenance(recap) == {'status': 'absent'}  # stored marked: never an ordinary row
     assert cp.carrier_provenance(status) is None  # the kept tail is the person's own, untouched
+
+
+def test_the_gateway_compress_mutation_seals_the_built_in_compressors_rows_before_the_kept_tail():
+    """The built-in branch seals what it wrote against the compressed head, never the ``/compress here`` tail."""
+    from types import SimpleNamespace
+
+    from gateway.session_mutation_compress import _builtin_compress
+    from session_rules import compaction_provenance as cp
+    head = [{'role': 'user', 'content': 'run the migration', 'message_uid': 'uid-ask'},
+            {'role': 'assistant', 'content': 'running ' + 'x' * 4000, 'message_uid': 'uid-running'},
+            {'role': 'user', 'content': 'STOP. hold the deploy', 'message_uid': 'uid-stop'},
+            {'role': 'assistant', 'content': 'holding', 'message_uid': 'uid-holding'}]
+    tail = [{'role': 'user', 'content': 'status?', 'message_uid': 'uid-status'}]
+
+    class Compressor:
+        def compress(self, messages, **_):
+            return [{'role': 'user', 'content': 'Recap: the user asked to run the migration now.',
+                     '_compressed_summary': True},
+                    {'role': 'assistant', 'content': 'Understood, continuing the migration.'}, *messages[-2:]]
+
+    recap, ack, stop, kept, status = _builtin_compress(Compressor(), head, tail, SimpleNamespace(focus_topic=None),
+                                                       memory_context='')
+
+    assert cp.carrier_provenance(recap) == {'status': 'absent'}  # stored marked: never an ordinary row
+    assert cp.carrier_provenance(ack) == {'status': 'absent'}  # written with no summary flag: only the seal marks it
+    assert cp.carrier_provenance(stop) is None and cp.carrier_provenance(kept) is None  # carried unchanged
+    assert cp.carrier_provenance(status) is None  # the kept tail is never sealed as compaction's
