@@ -204,7 +204,7 @@ listener keeps working.
     page. The live scope is not paged: its result carries no `next_cursor`.
   - A cursor is valid only with the `workspace`, `query`, `include_hidden` and `order` of the call
     that returned it, and an `order: "oldest"` cursor only in the same profile and for the same
-    reader; `limit` and `picker` may change between pages. Any other cursor, a cursor this
+    reader (subject and grants, an operator grant included); `limit` and `picker` may change between pages. Any other cursor, a cursor this
     method did not issue, or `query` / `cursor` / `order: "oldest"` with the live scope or with `title`
     answers `invalid_params` (`order: "recent"`, the default, is accepted anywhere).
   - `order: "recent"` (the default) is the picker's order: last activity, newest first. On an
@@ -224,8 +224,9 @@ listener keeps working.
     appear, and a conversation can appear on two pages (a local lineage reset mid-walk lists its new
     segment too; a closed local session reached from two stored rows): key rows by `session_id`. What
     it does not cover: a local lineage whose earlier, already-walked segment becomes its listed
-    segment again mid-walk (a reset segment reopened); a local lineage reset after the host clock
-    stepped backward, whose new segment can start before the cursor (its key comes from the clock);
+    segment again mid-walk (a reset segment reopened); a local lineage reset of a segment whose stored
+    start is later than the reset (a host clock that stepped backward, a future-dated or damaged
+    start), whose new segment can start before the cursor (its key comes from the clock);
     and a stored start time the store cannot bind back, or a key too long for a cursor (a damaged
     cell, a very long id), which answers `storage_unavailable` when a page would resume on it rather
     than restarting or skipping. `query`

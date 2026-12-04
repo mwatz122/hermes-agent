@@ -49,8 +49,9 @@ class _KeyWalk:
     """``order: "oldest"``: the stored ``(started_at, id)``, oldest first (``SessionOrder.STARTED_AT_ASC``), resumed
     after the key of the last row examined, exactly as stored (``SessionListEntry.order_key``). No write moves that
     key, so activity, hiding, archiving or deleting a row never makes a walk skip another one, and a local lineage
-    reset mid-walk stamps its new segment after it (inside the reset's write), as long as the host clock does not
-    step backward. A conversation that becomes listable mid-walk (a new, imported or recovered row, whose start may
+    reset mid-walk stamps its new segment after it (inside the reset's write), as long as the segment it replaces
+    did not start later than that stamp (a host clock that stepped backward, a future-dated or damaged start). A
+    conversation that becomes listable mid-walk (a new, imported or recovered row, whose start may
     predate the cursor) may or may not appear. A key storage cannot hand back to compare against (a damaged cell)
     ends the call with ``storage_unavailable`` rather than a walk that restarts or skips."""
 
@@ -126,13 +127,14 @@ def check_page_params(params):
 
 
 def _binding(authority, actor, workspace, query, include_hidden, order):
-    """What a cursor pages: its filters and, for ``oldest``, the profile and reader its key was read for. Resumed in
-    another profile's store (a host-scoped socket pages several) or for a reader offered other rows, an oldest key
-    would skip that listing's earlier rows and still end at null. A ``recent`` cursor's binding predates ``order``,
-    so it names neither."""
+    """What a cursor pages: its filters and, for ``oldest``, the profile and the reader its key was read for (every
+    actor field a row's judgment reads: subject and capabilities, ``session:operator`` included). Resumed in another
+    profile's store (a host-scoped socket pages several) or for a reader offered other rows, an oldest key would skip
+    rows that reader never saw and still end at null. A ``recent`` cursor's binding predates ``order``, so it names
+    neither."""
     if order == 'recent':
         return (workspace, query, include_hidden)
-    return (workspace, query, include_hidden, order, authority.profile_id, actor.subject)
+    return (workspace, query, include_hidden, order, authority.profile_id, actor.subject, sorted(actor.capabilities))
 
 
 def _binding_digest(binding):

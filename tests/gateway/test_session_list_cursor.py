@@ -282,11 +282,11 @@ async def test_order_refusals(tmp_path, monkeypatch):
         assert past['result'] == {'sessions': [], 'scope': 'stored', 'next_cursor': None}
 
 
-
 @pytest.mark.asyncio
 async def test_an_oldest_cursor_resumes_only_in_the_profile_and_for_the_reader_it_was_issued_to(tmp_path, monkeypatch):
-    # Resumed in another profile's store (a host-scoped socket pages several), or for a reader offered other rows,
-    # an oldest key would skip that store's earlier rows and still end at null: refused like any foreign cursor.
+    # Resumed in another profile's store (a host-scoped socket pages several), or for a reader offered other rows
+    # (another subject, or the same one with an operator grant, which also sees other owners' closed sessions), an
+    # oldest key would skip rows that reader never saw and still end at null: refused like any foreign cursor.
     from gateway.session_controls import AuthorityConnection
     rows = [(f's{n}', None, True) for n in range(3)]
     homes = [tmp_path / 'a', tmp_path / 'b']
@@ -295,19 +295,30 @@ async def test_an_oldest_cursor_resumes_only_in_the_profile_and_for_the_reader_i
     async with _stored(homes[0], monkeypatch, rows) as first:
         oldest = (await first(scope='stored', order='oldest', limit=1))['result']['next_cursor']
         authority = first.native.authority
-        other = AuthorityConnection(authority, object(), {'provider': 'local', 'user_id': 'someone-else',
+        for user_id, operator in (('someone-else', False), ('native', True)):
+            other = AuthorityConnection(authority, object(), {'provider': 'local', 'user_id': user_id,
+                'profile_id': authority.profile_id, 'instance_id': 'owner'}, operator=operator)
+            try:
+                reply = await other.dispatch({'id': 1, 'method': 'session.list',
+                                              'params': {'scope': 'stored', 'order': 'oldest', 'cursor': oldest}})
+                assert reply['error']['data']['reason'] == 'invalid_params', (user_id, operator, reply)
+            finally:
+                await other.close()
+        # The same reader on a new connection (a reconnect) continues its walk.
+        again = AuthorityConnection(authority, object(), {'provider': 'local', 'user_id': 'native',
             'profile_id': authority.profile_id, 'instance_id': 'owner'})
         try:
-            reply = await other.dispatch({'id': 1, 'method': 'session.list',
+            reply = await again.dispatch({'id': 1, 'method': 'session.list',
                                           'params': {'scope': 'stored', 'order': 'oldest', 'cursor': oldest}})
-            assert reply['error']['data']['reason'] == 'invalid_params', reply
+            assert 'result' in reply, reply
         finally:
-            await other.close()
+            await again.close()
         async with _stored(homes[1], monkeypatch, rows) as sibling:
             reply = await sibling(scope='stored', order='oldest', cursor=oldest)
             assert reply['error']['data']['reason'] == 'invalid_params', reply
             own = (await sibling(scope='stored', order='oldest', limit=1))['result']['next_cursor']
             assert 'result' in await sibling(scope='stored', order='oldest', cursor=own)
+
 
 @pytest.mark.asyncio
 async def test_the_oldest_walk_refuses_a_reader_it_offers_no_rows(tmp_path, monkeypatch):
