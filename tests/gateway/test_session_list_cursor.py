@@ -282,6 +282,33 @@ async def test_order_refusals(tmp_path, monkeypatch):
         assert past['result'] == {'sessions': [], 'scope': 'stored', 'next_cursor': None}
 
 
+
+@pytest.mark.asyncio
+async def test_an_oldest_cursor_resumes_only_in_the_profile_and_for_the_reader_it_was_issued_to(tmp_path, monkeypatch):
+    # Resumed in another profile's store (a host-scoped socket pages several), or for a reader offered other rows,
+    # an oldest key would skip that store's earlier rows and still end at null: refused like any foreign cursor.
+    from gateway.session_controls import AuthorityConnection
+    rows = [(f's{n}', None, True) for n in range(3)]
+    homes = [tmp_path / 'a', tmp_path / 'b']
+    for home in homes:
+        home.mkdir()
+    async with _stored(homes[0], monkeypatch, rows) as first:
+        oldest = (await first(scope='stored', order='oldest', limit=1))['result']['next_cursor']
+        authority = first.native.authority
+        other = AuthorityConnection(authority, object(), {'provider': 'local', 'user_id': 'someone-else',
+            'profile_id': authority.profile_id, 'instance_id': 'owner'})
+        try:
+            reply = await other.dispatch({'id': 1, 'method': 'session.list',
+                                          'params': {'scope': 'stored', 'order': 'oldest', 'cursor': oldest}})
+            assert reply['error']['data']['reason'] == 'invalid_params', reply
+        finally:
+            await other.close()
+        async with _stored(homes[1], monkeypatch, rows) as sibling:
+            reply = await sibling(scope='stored', order='oldest', cursor=oldest)
+            assert reply['error']['data']['reason'] == 'invalid_params', reply
+            own = (await sibling(scope='stored', order='oldest', limit=1))['result']['next_cursor']
+            assert 'result' in await sibling(scope='stored', order='oldest', cursor=own)
+
 @pytest.mark.asyncio
 async def test_the_oldest_walk_refuses_a_reader_it_offers_no_rows(tmp_path, monkeypatch):
     # A null cursor from the oldest walk claims coverage, so a reader the stored scope offers nothing gets a refusal,
@@ -294,9 +321,10 @@ async def test_the_oldest_walk_refuses_a_reader_it_offers_no_rows(tmp_path, monk
         try:
             async def as_remote(**params):
                 return await remote.dispatch({'id': 1, 'method': 'session.list', 'params': params})
-            for params in ({}, {'cursor': oldest}):
+            # Another reader's cursor is foreign to this one, so only a fresh walk reaches the reader check.
+            for params, reason in (({}, 'permission_denied'), ({'cursor': oldest}, 'invalid_params')):
                 reply = await as_remote(scope='stored', order='oldest', **params)
-                assert reply['error']['data']['reason'] == 'permission_denied', (params, reply)
+                assert reply['error']['data']['reason'] == reason, (params, reply)
             assert (await as_remote(scope='stored'))['result'] == {'sessions': [], 'scope': 'stored', 'next_cursor': None}
         finally:
             await remote.close()

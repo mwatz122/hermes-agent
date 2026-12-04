@@ -190,7 +190,8 @@ class CanonicalListParams(ProfileParams):
     picker: bool = False
     # Stored scope only. ``query``: conversations whose title or id contains this text (1-200 characters).
     # ``cursor``: an earlier stored page's ``next_cursor``, valid only with that page's ``workspace``,
-    # ``query``, ``include_hidden`` and ``order``. ``order``: ``recent`` (last activity, newest first) or
+    # ``query``, ``include_hidden`` and ``order`` (an ``oldest`` cursor also only for the profile and reader it
+    # was issued to). ``order``: ``recent`` (last activity, newest first) or
     # ``oldest`` (stored start time, oldest first: the walk whose null ``next_cursor`` proves every conversation
     # listable to this reader for the whole walk was listed, apart from a reopened reset segment and a local
     # reset after the host clock stepped backward; no ``query``).

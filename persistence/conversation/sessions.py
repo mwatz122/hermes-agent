@@ -528,9 +528,13 @@ class SessionQuery:
     def __post_init__(self) -> None:
         if self.after is not None and self.order is not SessionOrder.STARTED_AT_ASC:
             raise ValueError(f"SessionQuery.after pages STARTED_AT_ASC only, not {self.order}")
-        if self.include_pinned and self.order is SessionOrder.STARTED_AT_ASC:
-            # Pins are appended after the page, out of key order and without an order_key: a keyset walk would skip.
-            raise ValueError("SessionQuery.include_pinned cannot page STARTED_AT_ASC")
+        if self.order is SessionOrder.STARTED_AT_ASC:
+            if self.include_pinned:
+                # Pins are appended after the page, out of key order and without an order_key: a walk would skip.
+                raise ValueError("SessionQuery.include_pinned cannot page STARTED_AT_ASC")
+            if self.search_text is not None or self.id_query is not None:
+                # Both filter the LAST_ACTIVE listing only: dropped here, they would walk every row unfiltered.
+                raise ValueError("SessionQuery.search_text and id_query filter LAST_ACTIVE only")
 
 
 @dataclass(frozen=True, slots=True)

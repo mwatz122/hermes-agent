@@ -125,9 +125,14 @@ def check_page_params(params):
         raise AuthorityRefusal('invalid_params', field='query')
 
 
-def _binding(workspace, query, include_hidden, order):
-    """The filters a cursor pages (a ``recent`` cursor's binding predates ``order``, so it names none)."""
-    return (workspace, query, include_hidden) + (() if order == 'recent' else (order,))
+def _binding(authority, actor, workspace, query, include_hidden, order):
+    """What a cursor pages: its filters and, for ``oldest``, the profile and reader its key was read for. Resumed in
+    another profile's store (a host-scoped socket pages several) or for a reader offered other rows, an oldest key
+    would skip that listing's earlier rows and still end at null. A ``recent`` cursor's binding predates ``order``,
+    so it names neither."""
+    if order == 'recent':
+        return (workspace, query, include_hidden)
+    return (workspace, query, include_hidden, order, authority.profile_id, actor.subject)
 
 
 def _binding_digest(binding):
@@ -260,7 +265,7 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
     """
     if actor.profile_id != authority.profile_id:
         raise AuthorityRefusal('profile_mismatch')
-    binding = _binding(workspace, query, include_hidden, order)
+    binding = _binding(authority, actor, workspace, query, include_hidden, order)
     walk = _decode_cursor(cursor, binding, _WALKS[order]) if cursor is not None else _WALKS[order]()
     if not _native_reader(authority, actor):
         if order == 'oldest':

@@ -139,3 +139,11 @@ def test_pins_are_refused_with_the_oldest_first_order():
     # CONTRACT: pins are appended after a page, out of key order and without an order_key, so a walk would skip.
     with pytest.raises(ValueError):
         SessionQuery(order=SessionOrder.STARTED_AT_ASC, include_pinned=True)
+
+
+@pytest.mark.parametrize("text_filter", [{"search_text": "x"}, {"id_query": "x"}])
+def test_text_filters_are_refused_with_the_oldest_first_order(text_filter):
+    # CONTRACT: search_text and id_query filter LAST_ACTIVE only; with the keyset order they are refused, never a
+    # silently unfiltered walk.
+    with pytest.raises(ValueError):
+        SessionQuery(order=SessionOrder.STARTED_AT_ASC, **text_filter)
