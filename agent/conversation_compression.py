@@ -35,7 +35,7 @@ from agent.conversation_compression_deadline import resolve_context_compression_
 from agent.conversation_compression_scaffolding import (
     _SYNTHETIC_USER_FLAGS, _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row,
     _todo_snapshot_is_only_content, close_todo_snapshot, is_user_role_scaffolding,
-    strip_stale_todo_snapshot_from_merge_prefix,
+    strip_stale_todo_snapshot_from_merge_prefix, _pruned_skill_reload_notice,
 )
 from agent.conversation_compression_telemetry import (
     _emit_aborted_attempt_telemetry, _emit_blocked_attempt_telemetry, _emit_bypassed_attempt_telemetry,
@@ -47,6 +47,7 @@ from agent.model_metadata import estimate_messages_tokens_rough, estimate_reques
 from agent.session_activity import ActivityProvenance, normalize_activity_provenance
 from agent.usage_anchor import set_usage_anchor
 from process_identity import holder_namespace_token
+from session_rules import compaction_provenance
 from session_rules.session_ids import new_session_id as mint_session_id
 from agent.conversation_compression_watermark import held_archive_watermark, held_history_predates_commit
 from agent.conversation_compression_store import (
@@ -2173,41 +2174,10 @@ def _compressed_has_busy_steer(messages: list) -> bool:
 
 def _replace_message_content(message: dict, content: Any) -> None:
     """Rewrite message content without allowing an old API sidecar to replay."""
-    from session_rules.turns import drop_stale_api_content
+    from session_rules.turns import drop_compaction_spans, drop_stale_api_content
     message["content"] = content
     drop_stale_api_content(message)
-
-
-# Compaction re-injects the todo list verbatim but prunes skills to markers, so
-# couple them: tell the model to reload pruned skills BEFORE acting on tasks.
-# Lives after TODO_INJECTION_HEADER so it strips with the snapshot next time.
-_PRUNED_SKILL_RELOAD_NOTICE_HEADER = "[Skills pruned during compression — reload before acting on these tasks]"
-
-
-def _pruned_skill_reload_notice(compressed: list) -> str:
-    """Reload notice for skills whose bodies were pruned, or ``""``.
-    Scans ``[SKILL_PRUNED: ...]`` markers in the post-compression transcript; first-seen order, deduplicated,
-    capped at ``_MAX_PRUNED_SKILL_MARKERS``."""
-    from agent.context_compressor import _MAX_PRUNED_SKILL_MARKERS, _extract_pruned_skill_names
-    names: list = []
-    for message in compressed:
-        if not isinstance(message, dict):
-            continue
-        for name in _extract_pruned_skill_names(_message_text(message)):
-            if name not in names:
-                names.append(name)
-    del names[_MAX_PRUNED_SKILL_MARKERS:]
-    if not names:
-        return ""
-    calls = "; ".join(f"skill_view(name='{name}')" for name in names)
-    return (
-        f"{_PRUNED_SKILL_RELOAD_NOTICE_HEADER}\n"
-        "The task list above crossed the compression boundary verbatim, but "
-        "the skill instructions that governed it were pruned. Before "
-        f"executing any preserved task that depends on these skills, reload "
-        f"them first: {calls}. After reloading, re-check that each pending "
-        "task is still justified — findings recorded before the boundary may have invalidated it."
-    )
+    drop_compaction_spans(message)  # a span ledger never outlives the text it describes (#162479)
 
 
 def _merge_anchor_into_user_message(target: dict, anchor: dict) -> None:
@@ -2216,6 +2186,7 @@ def _merge_anchor_into_user_message(target: dict, anchor: dict) -> None:
     and synthetic flags are cleared."""
     anchor_content = anchor.get("content")
     target_content = target.get("content")
+    held = compaction_provenance.row_spans(target)  # the scaffolding's own authors, before the fold
     if isinstance(anchor_content, list) or isinstance(target_content, list):
 
         def _parts(content: Any) -> list:
@@ -2232,6 +2203,7 @@ def _merge_anchor_into_user_message(target: dict, anchor: dict) -> None:
     from session_rules.turns import record_absorbed_message
 
     record_absorbed_message(target, anchor, dropped_leads=True)
+    compaction_provenance.stamp_anchor_merge(target, anchor, held)
 
 
 CompressedUserTurnOutcome = Literal["inserted", "merged", "already_present", "placeholder_appended"]
@@ -2946,7 +2918,9 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
                     agent._repair_message_sequence(compressed)
             else:
                 strip_stale_todo_snapshot_from_merge_prefix(_todo_message)
+                _held = compaction_provenance.row_spans(_todo_message) if compaction_provenance.has_ledger(_todo_message) else None
                 _replace_message_content(_todo_message, _todo_stripped)
+                compaction_provenance.stamp_trimmed(_todo_message, _held)  # cut the stale snapshot's spans
                 # No longer todo-only scaffolding; other synthetic flags stay authoritative and
                 # _is_real_user_message() recomputes provenance from content + flags.
                 _todo_message.pop("_todo_snapshot_synthetic", None)
@@ -2979,7 +2953,10 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
             _probe["content"] = _stripped
             if _is_real_user_message(_probe):
                 _snapshot_text = f"\n\n{todo_snapshot}" if isinstance(_stripped, str) and _stripped else todo_snapshot
+                # The row keeps its authors (a restatement's spans, a person's own text) plus the snapshot (#162479).
+                _held = compaction_provenance.row_spans(_tail) if _stripped == _tail.get("content") else None
                 _replace_message_content(_tail, _append_text_to_content(_stripped, _snapshot_text))
+                compaction_provenance.stamp_todo_fold(_tail, _held, todo_snapshot)
                 merged = True
             elif (
                 _stripped != _tail.get("content") and not _message_text({"role": "user", "content": _stripped}).strip()
@@ -2988,9 +2965,11 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
                 # refresh it in place instead of stacking a duplicate.
                 _replace_message_content(_tail, todo_snapshot)
                 _tail["_todo_snapshot_synthetic"] = True
+                compaction_provenance.stamp_todo_fold(_tail, (), todo_snapshot)
                 merged = True
         if not merged:
-            compressed.append({"role": "user", "content": todo_snapshot, "_todo_snapshot_synthetic": True})
+            compressed.append(_snapshot_row := {"role": "user", "content": todo_snapshot, "_todo_snapshot_synthetic": True})
+            compaction_provenance.stamp_todo_fold(_snapshot_row, (), todo_snapshot)
 
 
 def _rebuild_system_prompt_at_boundary(agent: Any, system_message: str) -> str:
@@ -3105,6 +3084,7 @@ def _salvage_or_refuse_grown_transcript(
             agent.context_compressor.record_rejected_compaction()
         _restore_prune_rearm_tokens(agent.context_compressor, attempt.snapshot)
         return None, _existing_sp
+    compaction_provenance.seal_compaction(compressed, original_messages)  # the last rewrite is done (#162479)
     return compressed, None
 
 

@@ -22,6 +22,7 @@ from persistence.housekeeping.maintenance import (
     IMPORT_MAX_TOTAL_MESSAGES, ForeignImportResult, ForeignOrigin, ForeignTurn, ImportResult, SessionExport,
     SessionExportRow, SessionLineageExport,
 )
+from session_rules.compaction_provenance import imported_display_metadata
 from session_rules.session_ids import new_session_id
 from utils import safe_json_loads
 
@@ -200,6 +201,8 @@ def _import_int_or_bounded(value: Any, field: str, default: int) -> int:
 def _normalize_import_message(message: dict[str, Any], message_index: int) -> dict[str, Any]:
     """Type-check one payload message; raises ValueError naming the offending field."""
     clean_message = dict(message)
+    if "display_metadata" in clean_message:  # a ledger is the compressor's own, never an import's (#162479)
+        clean_message["display_metadata"] = imported_display_metadata(clean_message["display_metadata"])
     role = clean_message.get("role")
     if not isinstance(role, str) or not role:
         raise ValueError(f"messages[{message_index}].role must be a non-empty string")

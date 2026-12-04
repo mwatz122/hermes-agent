@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from persistence.core.errors import AuthorityRefusal
+from session_rules.compaction_provenance import seal_compaction
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +36,7 @@ async def prepare_compress(authority, live, payload, prepared):
     from agent.context_compressor import ContextCompressor
     from agent.agent_init import _parse_config_int
     from agent.model_metadata import estimate_request_tokens_rough
-    from hermes_cli.partial_compress import (
-        rejoin_compressed_head_and_tail, split_history_for_partial_compress, summarize_compress_preview)
+    from hermes_cli.partial_compress import split_history_for_partial_compress, summarize_compress_preview
     from utils import is_truthy_value
     request = compress_request(payload)
     snapshot = prepared['snapshot']
@@ -89,11 +89,7 @@ async def prepare_compress(authority, live, payload, prepared):
                 protect_first_n=options.get('protect_first_n', 3), protect_last_n=options.get('protect_last_n', 20),
                 min_tail_user_messages=max(1, _parse_config_int(options.get('min_tail_user_messages', 1), 1)),
                 custom_providers=config.get('custom_providers'))
-            compressed = compressor.compress(json.loads(json.dumps(head)), force=True,
-                                               focus_topic=request.focus_topic, memory_context=memory_context)
-            if not any(m.get('_compressed_summary') for m in compressed):
-                return None, compressor
-            return rejoin_compressed_head_and_tail(compressed, tail), compressor
+            return _builtin_compress(compressor, head, tail, request, memory_context), compressor
     compressed, compressor = await asyncio.to_thread(summarize)
     owner.context_compressor = compressor
     owner.owned = resident is None and not isinstance(compressor, ContextCompressor)
@@ -121,6 +117,17 @@ async def prepare_compress(authority, live, payload, prepared):
                 in_place=is_truthy_value(options.get('in_place'), default=True))
 
 
+def _builtin_compress(compressor, head, tail, request, memory_context):
+    """One forced ``compress()`` on the built-in compressor; None when it wrote no summary."""
+    from hermes_cli.partial_compress import rejoin_compressed_head_and_tail
+    compressed = compressor.compress(json.loads(json.dumps(head)), force=True,
+                                     focus_topic=request.focus_topic, memory_context=memory_context)
+    if not any(m.get('_compressed_summary') for m in compressed):
+        return None
+    seal_compaction(compressed, head)  # the agent commit's seal: this path publishes on its own
+    return rejoin_compressed_head_and_tail(compressed, tail)
+
+
 def _engine_compress(engine, head, tail, messages, request, memory_context):
     """One forced ``compress()`` on a plugin engine; None when it changed nothing or would grow the
     conversation (the agent path refuses a growing result the same way)."""
@@ -133,6 +140,7 @@ def _engine_compress(engine, head, tail, messages, request, memory_context):
         focus_topic=request.focus_topic, force=True, memory_context=memory_context))
     if compressed == head:
         return None
+    seal_compaction(compressed, head)  # an engine's rows are compaction's, never a person's (#162479)
     compressed = rejoin_compressed_head_and_tail(compressed, tail)
     if estimate_messages_tokens_rough(compressed) > estimate_messages_tokens_rough(messages):
         engine._last_compress_refused_would_grow = True  # read by the /compress report

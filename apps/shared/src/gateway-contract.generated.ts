@@ -3326,6 +3326,7 @@ export interface TranscriptMessage {
   args?: Record<string, unknown> | null
   labels?: ToolLabel[] | null
   reasoning?: string | null
+  compaction_provenance?: CompactionProvenance | null
   [key: string]: unknown
 }
 /** ``tools.tool_labels.ToolLabel`` — what one call executed through the tool_search bridge is, in words. Clients render ``text`` (or ``app``/``action`` in their own columns) and never parse the tool name themselves. */
@@ -3340,6 +3341,25 @@ export interface ToolLabel {
 }
 /** Which surface one inner call of a bridged ``tool_call`` runs on. */
 export type ToolLabelKind = 'connector' | 'mcp' | 'tool'
+/** ``session_rules.compaction_provenance.carrier_provenance``: compaction's own account of a row it wrote or rewrote (a summary carrier, a restatement, an anchor or a todo snapshot), verified against the stored text when read. Only ``complete`` attributes every span (each copied span names its source message's uid). ``incomplete``: a span is unattributed or lacks its source uid. ``absent``: such a row with no account (older rows, one compaction could not stamp, text that merely looks like a carrier or opens with a pasted restatement header). ``invalid``: the account is malformed or no longer matches the stored text. ``truncated``: the row was cut to fit a page. Treat anything but ``complete`` as unknown authorship; a row without this field is an ordinary row. */
+export interface CompactionProvenance {
+  status: 'complete' | 'incomplete' | 'absent' | 'invalid' | 'truncated'
+  spans?: CompactionSpan[] | null
+}
+/** One run of a compaction-written row's stored text, in order; the runs tile it exactly. ``summary``, ``frame``, ``restatement_header`` and ``todo_snapshot`` are text compaction wrote (no ``text`` on the wire); ``prior_tail`` (a carried row's content) and ``restated_request`` (a person's earlier ask restated after the handoff) were copied from ``origin``; ``unattributed`` text was embedded with no known source. */
+export interface CompactionSpan {
+  kind: 'summary' | 'frame' | 'restatement_header' | 'todo_snapshot' | 'prior_tail' | 'restated_request' | 'unattributed'
+  length: number
+  text?: string | null
+  origin?: CompactionSpanOrigin | null
+}
+/** The stored row a carrier span's text was copied from, as the compressor held it. */
+export interface CompactionSpanOrigin {
+  message_uid: string | null
+  row_id: number | null
+  role: 'user' | 'assistant' | 'tool' | 'system'
+  display_kind: string | null
+}
 export interface SessionBranchStoredParams {
   profile?: string | null
   parent_session_id: string
@@ -5761,6 +5781,7 @@ export interface StoredTranscriptRow {
   args?: Record<string, unknown> | null
   labels?: ToolLabel[] | null
   reasoning?: string | null
+  compaction_provenance?: CompactionProvenance | null
   row_kind: 'message' | 'compaction'
   compacted_messages?: number | null
   truncated?: boolean | null

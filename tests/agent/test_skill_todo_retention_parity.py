@@ -30,10 +30,10 @@ from agent.context_compressor import (
     _MAX_PRUNED_SKILL_MARKERS,
     _skill_pruned_marker,
 )
-from agent.conversation_compression import (
+from agent.conversation_compression import _strip_stale_todo_snapshot
+from agent.conversation_compression_scaffolding import (
     _PRUNED_SKILL_RELOAD_NOTICE_HEADER,
     _pruned_skill_reload_notice,
-    _strip_stale_todo_snapshot,
 )
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_session

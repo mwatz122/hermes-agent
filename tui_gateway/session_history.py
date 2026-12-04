@@ -298,6 +298,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
     """``image_urls=False`` is the ``inline_images=false`` projection (#116511): image parts render ``[image]``
     so a remote client's history read stays kilobytes instead of re-transmitting every stored attachment."""
     from agent.history_commentary import project_history_commentary
+    from session_rules.compaction_provenance import carrier_provenance, without_ledger
     from session_rules.turns import withheld_prompt_text
 
     messages = []
@@ -305,6 +306,8 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
     for m in history:
         if not isinstance(m, dict):
             continue
+        # Verified against the stored row before the display projection rewrites it (#162479).
+        provenance = carrier_provenance(m)
         m = project_compaction_message_for_display(m)
         if m is None:
             continue
@@ -367,8 +370,12 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
         display_kind = m.get("display_kind") or _legacy_display_kind(role, content_text)
         if display_kind:
             msg["display_kind"] = display_kind
-        if m.get("display_metadata"):
-            msg["display_metadata"] = m["display_metadata"]
+        if display_metadata := without_ledger(m.get("display_metadata")):
+            msg["display_metadata"] = display_metadata
+        # Which spans of a compaction carrier (or restatement) the compressor wrote and which it copied from
+        # which stored row; anything but ``complete`` proves nothing about who wrote the text.
+        if provenance is not None:
+            msg["compaction_provenance"] = provenance
         messages.append(msg)
     return project_history_commentary(messages, home=profile_home)
 

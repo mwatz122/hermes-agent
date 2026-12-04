@@ -168,6 +168,47 @@ class ToolLabel(Payload):
     preview: str = ""
 
 
+class CompactionSpanOrigin(Payload):
+    """The stored row a carrier span's text was copied from, as the compressor held it."""
+
+    # The logical message's durable id (``messages.message_uid``): what ``complete`` requires; null when
+    # the row never had one.
+    message_uid: str | None
+    # The stored row the text was copied from (an archived copy keeps the message's text), null when
+    # the compressor did not hold it (a messaging-gateway replay or a not yet stored turn).
+    row_id: int | None
+    role: Literal['user', 'assistant', 'tool', 'system']
+    display_kind: str | None
+
+
+class CompactionSpan(Payload):
+    """One run of a compaction-written row's stored text, in order; the runs tile it exactly.
+    ``summary``, ``frame``, ``restatement_header`` and ``todo_snapshot`` are text compaction wrote (no
+    ``text`` on the wire); ``prior_tail`` (a carried row's content) and ``restated_request`` (a
+    person's earlier ask restated after the handoff) were copied from ``origin``; ``unattributed``
+    text was embedded with no known source."""
+
+    kind: Literal['summary', 'frame', 'restatement_header', 'todo_snapshot', 'prior_tail', 'restated_request',
+                  'unattributed']
+    length: int
+    text: str | None = None
+    origin: CompactionSpanOrigin | None = None
+
+
+class CompactionProvenance(Payload):
+    """``session_rules.compaction_provenance.carrier_provenance``: compaction's own account of a row it
+    wrote or rewrote (a summary carrier, a restatement, an anchor or a todo snapshot), verified against the
+    stored text when read. Only ``complete`` attributes every span (each copied span names its source
+    message's uid). ``incomplete``: a span is unattributed or lacks its source uid. ``absent``: such
+    a row with no account (older rows, one compaction could not stamp, text that merely looks like a
+    carrier or opens with a pasted restatement header). ``invalid``: the account is malformed or no
+    longer matches the stored text. ``truncated``: the row was cut to fit a page. Treat anything but
+    ``complete`` as unknown authorship; a row without this field is an ordinary row."""
+
+    status: Literal['complete', 'incomplete', 'absent', 'invalid', 'truncated']
+    spans: list[CompactionSpan] | None = None
+
+
 class TranscriptMessage(OpenModel):
     """One transcript row as the gateway PROJECTS it for renderers (``session_history._project_history``):
     ``text``, display-only ``timestamp`` / ``display_kind`` / ``display_metadata``, the durable ``row_id``
@@ -187,6 +228,9 @@ class TranscriptMessage(OpenModel):
     args: dict[str, JsonValue] | None = None
     labels: list[ToolLabel] | None = None
     reasoning: str | None = None
+    # A row compaction wrote or that reads as one (carrier, restatement, anchor, todo snapshot): which
+    # of its text compaction wrote and which came from which stored row (``CompactionProvenance``).
+    compaction_provenance: CompactionProvenance | None = None
 
 
 class SubagentStatus(WireEnum):

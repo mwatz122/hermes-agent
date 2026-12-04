@@ -6,7 +6,9 @@ from time import time as wall_time
 from typing import Any, List, Mapping, MutableMapping, Optional, TypeVar
 
 from agent.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
+from session_rules.compaction_provenance import COMPACTION_SPANS, COMPACTION_WRITTEN
 from session_rules.turns import (
+    STORED_DISPLAY_KIND,
     INFLIGHT_TASK_RESTATEMENT, _display_metadata_str, index_tool_call_uids, message_uid_or_none, mint_uid, resolve_tool_call_uid,
     withheld_prompt_text,
 )
@@ -49,7 +51,7 @@ PERSISTENCE_ONLY_MESSAGE_FIELDS = frozenset(
     # Membership is the real contract, NOT the leading underscore: the chat-completions transport happens
     # to sweep underscore keys, but turn_context.py pops this set from every outgoing copy and a strict
     # backend 400s on any key it does not know.
-    {"timestamp", "display_kind", "display_metadata", "_row_id", "_submit_row_session_id",
+    {"timestamp", "display_kind", STORED_DISPLAY_KIND, "display_metadata", "_row_id", "_submit_row_session_id",
      MERGED_TURN_PREFIX, MESSAGE_UID, ABSORBED_MESSAGE_UIDS, TOOL_CALL_UIDS, TOOL_CALL_UID,
      # The alternation repair's row counts: an in-place compaction reads them off the live dict.
      MERGED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS, RETIRED_DURABLE_ROWS}
@@ -244,10 +246,20 @@ def typed_ask_fields(msg: Mapping[str, Any]) -> Optional[dict]:
 
 def replay_metadata_fields(msg: Mapping[str, Any]) -> dict:
     """``scaffolding_replay_fields`` plus the typed-ask stamp (``previous_message`` must not read a
-    multimodal turn's flattened injected context back)."""
+    multimodal turn's flattened injected context back), compaction's span ledger and written mark (a
+    proactive prune or the next compaction re-persists this view; the ledger's digest fences any rewrite)
+    and the row's type as ``STORED_DISPLAY_KIND``, never ``display_kind`` itself: turn and compaction logic see
+    the replay as they always have, while compaction provenance names a heartbeat or goal prompt as the
+    notification it is (#162479). All persistence-only."""
     fields = scaffolding_replay_fields(msg)
+    if isinstance(msg.get("display_kind"), str) and msg["display_kind"]:
+        fields[STORED_DISPLAY_KIND] = msg["display_kind"]
     if (typed := typed_ask_text(msg)) is not None:
         fields["display_metadata"] = {**fields.get("display_metadata", {}), TYPED_ASK: typed}
+    metadata = msg.get("display_metadata")
+    for key in (COMPACTION_SPANS, COMPACTION_WRITTEN):  # the mark too: a re-persisted row never reads as a person's
+        if isinstance(metadata, dict) and key in metadata:
+            fields["display_metadata"] = {**fields.get("display_metadata", {}), key: metadata[key]}
     return fields
 
 

@@ -2840,7 +2840,7 @@ def test_history_to_messages_preserves_live_ask_without_compaction_scaffolding()
                 "reasoning": "internal compaction reasoning",
             }
         ]
-    ) == [{"role": "user", "text": "test the browser controller"}]
+    ) == [{"role": "user", "text": "test the browser controller", "compaction_provenance": {"status": "absent"}}]
 
 
 def test_history_to_messages_unwraps_merged_assistant_carrier():
@@ -2870,7 +2870,7 @@ def test_history_to_messages_unwraps_merged_assistant_carrier():
                 "reasoning_details": [{"summary": "internal"}],
             }
         ]
-    ) == [{"role": "assistant", "text": "real completed answer"}]
+    ) == [{"role": "assistant", "text": "real completed answer", "compaction_provenance": {"status": "absent"}}]
 
 
 def test_history_to_messages_ships_full_tool_args():

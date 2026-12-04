@@ -428,6 +428,23 @@ _INFLIGHT_TASK_REPLAY_HEADER = (
     "start over.]"
 )
 INFLIGHT_TASK_RESTATEMENT = "compaction_inflight_task_restatement"
+# The compressor's per-span provenance ledger (``session_rules.compaction_provenance``); a rewrite of a
+# row's content drops it rather than leave one that no longer describes the text.
+COMPACTION_SPANS = "compaction_spans"
+# The stored row's ``display_kind`` on a messaging-gateway replay dict, kept aside so turn and compaction logic see
+# the replay as they always have (``display_kind`` is left out there). Only compaction provenance reads it; nothing
+# writes it to the store. Persistence-only.
+STORED_DISPLAY_KIND = "_stored_display_kind"
+
+
+def drop_compaction_spans(msg: MutableMapping[str, Any]) -> None:
+    metadata = msg.get("display_metadata")
+    if isinstance(metadata, Mapping) and COMPACTION_SPANS in metadata:
+        rest = {key: value for key, value in metadata.items() if key != COMPACTION_SPANS}
+        if rest:
+            msg["display_metadata"] = rest
+        else:
+            msg.pop("display_metadata", None)
 
 # Bracketed head every shipped handoff prefix opens with. When the model re-emits the
 # handoff as an assistant reply it keeps this marker but paraphrases the boilerplate
@@ -1583,6 +1600,7 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
             else:
                 prev.pop(MERGED_DURABLE_ROWS, None)
             prev["content"] = merged_content
+            drop_compaction_spans(prev)
             # The clean-text persist override must replace only the absorbed turn, never the
             # unanswered text before it; kept across replay passes (an empty turn absorbs too).
             if prev_content:

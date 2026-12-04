@@ -229,6 +229,51 @@ listener keeps working.
   the footer named, else null), `timestamp` and the stored `row_id`. A later compaction that carries,
   re-wraps or unwraps a summary carrier still shows the older handoff, each once, before the first row
   in the whole transcript that holds it, wherever a page starts.
+  A `"message"` row that holds or reads as a compaction carrier (a real prior-tail message or a
+  restated in-flight request merged into the handoff), that is the compressor's restatement of an
+  unfinished request, or that compaction wrote around a copy of a person's last ask when no real user
+  row survived (the anchor folded into the todo snapshot), also carries `compaction_provenance`
+  (`session_rules/compaction_provenance.py`, #162479). Compaction records, as it builds the row,
+  which spans of the stored text it wrote (`summary`, `frame`, `restatement_header`,
+  `todo_snapshot`) and which it
+  copied from another row (`prior_tail`, `restated_request`, each with `text` and an `origin` of that
+  message's `message_uid`, the stored `row_id` it was copied from when compaction held one (a
+  messaging-gateway replay or a turn not yet stored holds none: `null`), `role` and `display_kind`),
+  bound by a digest to the exact text. The read verifies that record against the stored row:
+  `status: "complete"` only when it matches and every copied span names its source message's uid;
+  `"incomplete"` when a span is `unattributed` (an older carrier embedded with no record) or lacks
+  that uid; `"absent"` for a carrier or
+  restatement with no record (rows written before it, one the compressor could not stamp, such as a
+  multimodal request or text a stored read would strip, or text that merely looks like a carrier or
+  opens with a pasted restatement header); `"invalid"` for a malformed record or text rewritten after it; `"truncated"` on a row cut
+  to fit a page. The digest proves only that the text is unchanged; the record is trusted because
+  only the compressor writes it: no client verb accepts `display_metadata`, and a session import
+  drops the record (an imported row reads `absent` or is no carrier); a `/branch` copies stored
+  rows with their records, and a rotating compaction carries rows into the child session, so origins
+  can name a parent session's rows the text came from. A row the compressor folded from several rows,
+  one holding a todo snapshot it has no record for, or one marked `compaction_written` (below) is
+  `unattributed` when a later carrier or anchor embeds it, never a person's. At the commit boundary
+  every user or assistant row compaction wrote or rewrote without a record that verifies (the
+  continuation placeholder, a steer copied in as the person's last ask, a row salvage cut, any row
+  holding a record that no longer verifies) is marked `compaction_written` and reads `absent`; rows
+  carried unchanged stay ordinary rows. Every row the todo fold or the anchor writes into is marked
+  too, as is the row `/compress here N` folds its kept tail onto, so a person's next message the
+  pre-call repair folds into such a row reads `absent`: the row then holds both. The mark rides the
+  messaging gateway's history replay with the record, and the replay keeps each row's stored type
+  aside (not as `display_kind`, so turn and compaction logic see the replay as before): an origin names
+  a heartbeat or goal prompt as the notification it is. The store still writes such a carried row
+  untyped, as before, so the commit seal marks it `compaction_written` (a steer, the person's own
+  input, excepted): neither it nor a person's message merged into it reads as an ordinary row. A
+  person's own typed send stored hidden (a goal control or first-run kickoff) reads `absent` after
+  such a compaction too: unknown, never automation. `session.mutate(compress)` (a gateway-local
+  `/compress`, a plugin context engine's included) seals its compacted rows the same way. A few rewrites outside compaction
+  leave a row `absent` or `invalid` rather than `complete` (the gateway's timestamp prefix on a marked
+  row at replay, micro-compaction merging adjacent model-only user turns): they fail closed. These
+  display rows carry only the verified verdict; the raw
+  `display_metadata.compaction_spans` that other surfaces return with stored rows (such as
+  `session.resume`'s `messages`) is unverified and is not provenance. A reader deciding who wrote a carrier's text, such
+  as a supervisor honoring a person's stop, applies its own rules to each copied span's origin and
+  treats anything but `complete` as unknown.
   A page holds at most `limit` (1-500, default 100) rows, compaction rows included, plus up to 64 tool
   results of the call at its edge (a row's handoffs and the row itself can fall on two pages, each sent
   once), and at most 2 MiB of JSON, cut between tool groups (a tool result whose call sits on another
