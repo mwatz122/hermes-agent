@@ -144,7 +144,6 @@ def _window(rows: list[Any], window: SessionWindow) -> list[Any]:
     return rows[window.offset : window.offset + window.limit]
 
 
-
 def _order_key(row: Mapping[str, Any]) -> tuple[Any, str]:
     """The ``(started_at, id)`` an oldest-first listing sorts a stored row on (``SessionListEntry.order_key``): the
     stored cell as an epoch float, an instant the store wrote or a raw cell planted as is."""
@@ -166,6 +165,7 @@ def _sqlite_rank(key: tuple[Any, str]) -> tuple[int, Any, str]:
     else:
         rank = 3
     return (rank, 0 if started is None else started, session_id)
+
 
 class SessionListingMixin:
     """Listing and read verbs; ``InMemorySessionRepository`` supplies ``_backend``, ``_table``, ``_record``, ``_transcripts``, ``_message_count``, ``_last_active`` and ``_classify``."""

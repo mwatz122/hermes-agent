@@ -9,6 +9,8 @@ import pytest
 from persistence import SessionId
 from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession, SessionOrder, SessionQuery, SessionWindow
 from tests.contracts._scopes import MEDIA_ROOT
+from tests.contracts.authority.test_bindings_contract import begin
+from tests.contracts.conversation.test_local_lineage_contract import _local, _reset
 
 OLDEST = SessionQuery(order=SessionOrder.STARTED_AT_ASC)
 WINDOW = SessionWindow(limit=50)
@@ -105,6 +107,25 @@ def test_a_compression_root_is_keyed_on_its_own_stored_row(backend, scope_a):
     assert listed[0].order_key[1] == "c-1-root"
     assert [entry.session.session_id for entry in _walk(store, listed[0].order_key)] == ["c-3-later"]
 
+
+def test_a_local_reset_mid_walk_lists_its_new_segment_past_the_cursor(backend, scope_a):
+    # CONTRACT: a reset of a conversation the walk has not reached yet drops the superseded segment before the page
+    # is cut and lists the new segment, keyed on its own (later) start, after the cursor: the conversation is not
+    # skipped.
+    store = backend.open(scope_a)
+    for n in range(4):
+        store.sessions.create(NewSession(session_id=SessionId(f"r-w{n}"), source="cli"))
+    epoch = begin(store)
+    owner, binding = _local(store, epoch, "req-walk")
+    rows = backend.scope_store(scope_a)["sessions"]
+    for n in range(4):
+        rows[f"r-w{n}"]["started_at"] = T0 + n
+    rows[owner]["started_at"] = T0 + 10
+    first = store.sessions.list_sessions(OLDEST, SessionWindow(limit=2))
+    assert [entry.session.session_id for entry in first] == ["r-w0", "r-w1"]
+    _reset(store, epoch, owner, "r-segment", binding)
+    rest = [entry.session.session_id for entry in _walk(store, first[-1].order_key)]
+    assert rest == ["r-w2", "r-w3", "r-segment"]
 
 def test_after_pages_the_oldest_first_order_only():
     # CONTRACT: a keyset over any other order is refused where the query is built.
