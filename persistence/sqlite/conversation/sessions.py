@@ -267,6 +267,7 @@ def _list_entry(holder: StoreHolder, row: Mapping[str, Any], *, compact: bool = 
         lineage_ids=_ids(row.get("_lineage_ids") or ()),
         continuation_kind=row.get("continuation_kind"),
         compact=compact,
+        order_key=row.get("_order_key"),
     )
 
 
@@ -881,7 +882,9 @@ class SQLiteSessionRepository:
                 cwd_prefix=query.cwd_prefix, limit=_sql_limit(window), offset=window.offset,
                 include_children=query.include_children, min_message_count=query.min_message_count,
                 project_compression_tips=query.project_compression_tips,
-                order_by_last_active=query.order is SessionOrder.LAST_ACTIVE, include_archived=query.include_archived,
+                order_by_last_active=query.order is SessionOrder.LAST_ACTIVE,
+                oldest_first=query.order is SessionOrder.STARTED_AT_ASC, after=query.after,
+                include_archived=query.include_archived,
                 archived_only=query.archived_only, id_query=query.id_query, search_query=query.search_text,
                 compact_rows=compact_rows, include_pinned=query.include_pinned, session_key=query.session_key,
                 include_hidden=query.include_hidden, include_subagents=query.include_subagents,

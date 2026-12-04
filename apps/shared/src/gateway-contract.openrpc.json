@@ -9594,6 +9594,15 @@
             ],
             "default": null,
             "title": "Cursor"
+          },
+          "order": {
+            "default": "recent",
+            "enum": [
+              "recent",
+              "oldest"
+            ],
+            "title": "Order",
+            "type": "string"
           }
         },
         "title": "CanonicalListParams",

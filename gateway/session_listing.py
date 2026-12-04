@@ -1,8 +1,10 @@
 """Read-only native picker history; enumeration never adopts a transcript."""
 import base64
 import binascii
+import dataclasses
 import hashlib
 import json
+import math
 
 from persistence.core.errors import AuthorityRefusal
 from session_rules.legacy_local import client_history_row, validate_legacy_row
@@ -13,23 +15,126 @@ from gateway.session_route_recovery import _messaging_platform, mountable
 
 # Local labels (a cron run is a canonical local session whose last viewer is its own fire).
 _LOCAL_SOURCES = ('cli', 'tui', 'gui', 'desktop', 'local', 'cron')
-_CURSOR_TAG = 'l1'
 _CURSOR_MAX_CHARS = 1024
 _QUERY_MAX_CHARS = 200
 _BATCH = 200
 
 
+class _OffsetWalk:
+    """``order: "recent"``, the picker's: the chain's last activity, newest first, resumed at the storage offset of the
+    first row no read has examined. A new message or a hidden row between two reads shifts that offset, so a null
+    cursor from this walk proves nothing about coverage."""
+
+    tag, order = 'l1', 'LAST_ACTIVE'
+
+    def __init__(self, held=(0,)):
+        (self.offset,) = held
+
+    @staticmethod
+    def valid(held):
+        return len(held) == 1 and type(held[0]) is int and 0 <= held[0] < 2**63
+
+    def window(self, listing):
+        from persistence.conversation.sessions import SessionWindow
+        return listing, SessionWindow(limit=_BATCH, offset=self.offset)
+
+    def passed(self, entry):
+        self.offset += 1
+
+    def held(self):
+        return [self.offset]
+
+
+class _KeyWalk:
+    """``order: "oldest"``: the stored ``(started_at, id)``, oldest first (``SessionOrder.STARTED_AT_ASC``), resumed
+    after the key of the last row examined, exactly as stored (``SessionListEntry.order_key``). No write moves that
+    key, so activity, hiding, archiving or deleting a row never makes a walk skip another one, and a local lineage
+    reset mid-walk stamps its new segment after it (inside the reset's write), as long as the segment it replaces
+    did not start later than that stamp (a host clock that stepped backward, a future-dated or damaged start). A
+    conversation that becomes listable mid-walk (a new, imported or recovered row, whose start may
+    predate the cursor) may or may not appear. A key storage cannot hand back to compare against (a damaged cell)
+    ends the call with ``storage_unavailable`` rather than a walk that restarts or skips."""
+
+    tag, order = 'k1', 'STARTED_AT_ASC'
+
+    def __init__(self, held=None):
+        self.key = None if held is None else (held[0], held[1])
+
+    @staticmethod
+    def valid(held):
+        return (len(held) == 2 and _storable(held[0]) and isinstance(held[1], str) and 0 < len(held[1])
+                and _storable(held[1]))
+
+    def window(self, listing):
+        from persistence.conversation.sessions import SessionWindow
+        return dataclasses.replace(listing, after=self._resumable()), SessionWindow(limit=_BATCH)
+
+    def passed(self, entry):
+        self.key = () if entry.order_key is None else entry.order_key  # no key to resume on: refused, never a restart
+
+    def held(self):
+        return list(self._resumable())
+
+    def _resumable(self):
+        """The key the next read resumes after (None: the walk's start). A key it cannot bind back (missing, a
+        NaN or out-of-range cell) is refused only when a read or a cursor would resume on it."""
+        if self.key is None:
+            return None
+        if not self.valid(list(self.key)):
+            raise AuthorityRefusal('storage_unavailable')
+        return tuple(self.key)
+
+
+def _storable(value):
+    """Whether *value* binds as the SQLite cell it came from: a float other than NaN (SQLite stores NaN as NULL, while
+    it orders an infinite cell like any other real), a 64-bit integer, or UTF-8 text."""
+    if type(value) is float:
+        return not math.isnan(value)
+    if type(value) is int:
+        return -2**63 <= value < 2**63
+    if type(value) is str:
+        try:
+            value.encode('utf-8')
+        except UnicodeEncodeError:
+            return False
+        return True
+    return False
+
+
+_WALKS = {'recent': _OffsetWalk, 'oldest': _KeyWalk}
+
+
 def check_page_params(params):
-    """``query`` and ``cursor`` filter and page the stored listing only; anything else is ``invalid_params``."""
-    query, cursor = params.get('query'), params.get('cursor')
-    if query is None and cursor is None:
+    """``query``, ``cursor`` and ``order: "oldest"`` filter and page the stored listing only; anything else is
+    ``invalid_params``. ``order: "recent"`` is the default, so any scope takes it. ``query`` matches in the
+    ``recent`` order only."""
+    query, cursor, order = params.get('query'), params.get('cursor'), params.get('order')
+    if 'order' in params and not (isinstance(order, str) and order in _WALKS):
+        raise AuthorityRefusal('invalid_params', field='order')  # the contract types it 'recent' | 'oldest'
+    given = [name for name, value in (('query', query), ('cursor', cursor)) if value is not None]
+    if order == 'oldest':
+        given.append('order')
+    if not given:
         return
     if params.get('scope') != 'stored' or 'title' in params:
-        raise AuthorityRefusal('invalid_params', field='cursor' if query is None else 'query')
+        raise AuthorityRefusal('invalid_params', field=given[0])
     if query is not None and not (isinstance(query, str) and query.strip() and len(query) <= _QUERY_MAX_CHARS):
         raise AuthorityRefusal('invalid_params', field='query')
     if cursor is not None and not isinstance(cursor, str):
         raise AuthorityRefusal('invalid_params', field='cursor')
+    if order == 'oldest' and query is not None:
+        raise AuthorityRefusal('invalid_params', field='query')
+
+
+def _binding(authority, actor, workspace, query, include_hidden, order):
+    """What a cursor pages: its filters and, for ``oldest``, the profile and the reader its key was read for (every
+    actor field a row's judgment reads: subject and capabilities, ``session:operator`` included). Resumed in another
+    profile's store (a host-scoped socket pages several) or for a reader offered other rows, an oldest key would skip
+    rows that reader never saw and still end at null. A ``recent`` cursor's binding predates ``order``, so it names
+    neither."""
+    if order == 'recent':
+        return (workspace, query, include_hidden)
+    return (workspace, query, include_hidden, order, authority.profile_id, actor.subject, sorted(actor.capabilities))
 
 
 def _binding_digest(binding):
@@ -37,23 +142,29 @@ def _binding_digest(binding):
     return hashlib.sha256(json.dumps(list(binding)).encode()).hexdigest()[:32]
 
 
-def _encode_cursor(offset, binding):
-    """*offset*: the storage offset of the first row no page has examined; *binding*: the filters it pages."""
-    held = [_CURSOR_TAG, offset, _binding_digest(binding)]
-    return base64.urlsafe_b64encode(json.dumps(held).encode()).decode().rstrip('=')
+def _encode_cursor(walk, binding):
+    """*walk*: where the next page resumes; *binding*: the filters it pages. A key too long for a cursor
+    ``_decode_cursor`` would take back (a very long stored id or text cell) is ``storage_unavailable``: never a cursor
+    this method would refuse."""
+    held = [walk.tag, *walk.held(), _binding_digest(binding)]
+    cursor = base64.urlsafe_b64encode(json.dumps(held).encode()).decode().rstrip('=')
+    if len(cursor) > _CURSOR_MAX_CHARS:
+        raise AuthorityRefusal('storage_unavailable')
+    return cursor
 
 
-def _decode_cursor(cursor, binding):
+def _decode_cursor(cursor, binding, walk_type):
+    """The *walk_type* walk *cursor* resumes; ``invalid_params`` for any cursor this order and *binding* did not issue."""
     try:
         if len(cursor) > _CURSOR_MAX_CHARS:
             raise ValueError('cursor too long')
-        tag, offset, held = json.loads(base64.urlsafe_b64decode(cursor + '=' * (-len(cursor) % 4)))
-    except (TypeError, ValueError, binascii.Error):
+        held = json.loads(base64.urlsafe_b64decode(cursor + '=' * (-len(cursor) % 4)))
+        tag, position, digest = held[0], held[1:-1], held[-1]
+    except (TypeError, ValueError, binascii.Error, IndexError, KeyError):
         raise AuthorityRefusal('invalid_params', field='cursor') from None
-    if (tag != _CURSOR_TAG or type(offset) is not int or not 0 <= offset < 2**63
-            or held != _binding_digest(binding)):
+    if tag != walk_type.tag or not walk_type.valid(position) or digest != _binding_digest(binding):
         raise AuthorityRefusal('invalid_params', field='cursor')
-    return offset
+    return walk_type(position)
 
 
 def _excluded_sources():
@@ -100,8 +211,48 @@ def legacy_readable(authority, actor, sid):
         return False
 
 
+class _StoredRows:
+    """What one stored listing call offers for each storage row it examines. *seen*: the ids this call already
+    listed (a messaging lineage under its root, a closed local session under its owner, each once)."""
+
+    def __init__(self, authority, actor, store):
+        from gateway.session_local_migration import legacy_row
+        self.authority, self.actor, self.store = authority, actor, store
+        self.own_profile, self.rule, self.seen, self.legacy_row = _own_profile(store), owner_rule(), set(), legacy_row
+
+    def listed(self, entry):
+        """``(picker row, (first row, current segment, listed row))`` for a row this actor may resume, else None."""
+        row = entry.session
+        local = row.source in _LOCAL_SOURCES or client_history_row(self.legacy_row(row), self.rule)
+        if not local and _messaging_platform(row.source) is None:
+            return None  # neither a local nor a messaging label (acp, unknown, ...): nothing this picker resumes
+        sid = self.store.lineage.tip(row.session_id)
+        tip = self.store.sessions.get(sid)
+        if tip is None:
+            return None
+        if not local:
+            # A messaging conversation, under its lineage root (the cold mount; the listing
+            # projects a compressed lineage onto its tip): this profile's rows the mount opens.
+            root = entry.lineage_root_id or row.session_id
+            if row.profile_name not in (None, '', self.own_profile) or not mountable(self.authority, root):
+                return None
+            return self._once(root, _picker_row(root, row, tip, root), (root, sid, entry))
+        closed = _closed_local_session(self.authority, self.actor, row, tip)
+        if closed is not None:
+            return self._once(closed['id'], closed, (closed['id'], sid, entry))
+        if not legacy_readable(self.authority, self.actor, sid):
+            return None
+        return _picker_row(row.session_id, row, tip, sid), (entry.lineage_root_id or row.session_id, sid, entry)
+
+    def _once(self, listed_id, picker_row, source):
+        if listed_id in self.seen:
+            return None
+        self.seen.add(listed_id)
+        return picker_row, source
+
+
 def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, workspace=None, picker=False,
-                           query=None, cursor=None):
+                           query=None, cursor=None, order='recent'):
     """Offer legacy local rows only to the same native transport that may resume them.
 
     Canonical sessions are already in the live feed. Old local rows have no policy
@@ -109,70 +260,47 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
     *workspace*: only the folder's rows (``hermes -c``'s rule). *picker*: each row carries the picker
     fields, from the columns the listing already read (``gateway/session_picker_fields.py``).
     *query*: only titles or ids containing it (``list_sessions_rich(search_query=)``). *cursor*: continue after
-    the page that returned it; ``next_cursor`` is None once the storage listing is exhausted.
+    the page that returned it; ``next_cursor`` is None once the storage listing is exhausted. *order*: ``recent``
+    (the picker's) or ``oldest``, the walk whose null ``next_cursor`` proves every conversation listable for the
+    whole walk was listed (``_KeyWalk``). A cursor holds the position of the stored row behind a conversation this
+    call listed, never of one it skipped: a call stops reading at the row that fills its page.
     """
     if actor.profile_id != authority.profile_id:
         raise AuthorityRefusal('profile_mismatch')
-    binding = (workspace, query, include_hidden)
-    offset = _decode_cursor(cursor, binding) if cursor is not None else 0
+    binding = _binding(authority, actor, workspace, query, include_hidden, order)
+    walk = _decode_cursor(cursor, binding, _WALKS[order]) if cursor is not None else _WALKS[order]()
     if not _native_reader(authority, actor):
+        if order == 'oldest':
+            # A null cursor from this walk is a coverage claim; a reader offered no stored rows gets a refusal, not
+            # an empty walk that looks complete.
+            raise AuthorityRefusal('permission_denied')
         return {'sessions': [], 'scope': 'stored', 'next_cursor': None}
-    from gateway.session_local_migration import legacy_row
-    from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
+    from persistence.conversation.sessions import SessionOrder, SessionQuery
     store = authority_persistence(authority)
-    own_profile = _own_profile(store)
-    rule = owner_rule()
-    listing = SessionQuery(exclude_sources=_excluded_sources(), order=SessionOrder.LAST_ACTIVE,
+    judge = _StoredRows(authority, actor, store)
+    listing = SessionQuery(exclude_sources=_excluded_sources(), order=SessionOrder[walk.order],
                            include_hidden=include_hidden, workspace_key=workspace, search_text=query)
-    sessions, seen, sources, exhausted = [], set(), [], False  # sources: (first row, current segment, listed row)
+    sessions, sources, exhausted = [], [], False  # sources: (first row, current segment, listed row)
     while len(sessions) < limit:
-        rows = store.sessions.list_sessions(listing, SessionWindow(limit=_BATCH, offset=offset), compact_rows=True)
-        end = offset + len(rows)
+        rows = store.sessions.list_sessions(*walk.window(listing), compact_rows=True)
+        examined = 0
         for entry in rows:
-            offset += 1
-            row = entry.session
-            local = row.source in _LOCAL_SOURCES or client_history_row(legacy_row(row), rule)
-            if not local and _messaging_platform(row.source) is None:
-                continue  # neither a local nor a messaging label (acp, unknown, ...): nothing this picker resumes
-            sid = store.lineage.tip(row.session_id)
-            tip = store.sessions.get(sid)
-            if tip is None:
-                continue
-            if not local:
-                # A messaging conversation, under its lineage root (the cold mount; the listing
-                # projects a compressed lineage onto its tip): this profile's rows the mount opens.
-                root = entry.lineage_root_id or row.session_id
-                if (row.profile_name in (None, '', own_profile) and mountable(authority, root)
-                        and root not in seen):
-                    seen.add(root)
-                    sessions.append(_picker_row(root, row, tip, root))
-                    sources.append((root, sid, entry))
+            walk.passed(entry)
+            examined += 1
+            listed = judge.listed(entry)
+            if listed is not None:
+                sessions.append(listed[0])
+                sources.append(listed[1])
                 if len(sessions) == limit:
                     break
-                continue
-            closed = _closed_local_session(authority, actor, row, tip)
-            if closed is not None:
-                if closed['id'] not in seen:
-                    seen.add(closed['id'])
-                    sessions.append(closed)
-                    sources.append((closed['id'], sid, entry))
-                if len(sessions) == limit:
-                    break
-                continue
-            if not legacy_readable(authority, actor, sid):
-                continue
-            sessions.append(_picker_row(row.session_id, row, tip, sid))
-            sources.append((entry.lineage_root_id or row.session_id, sid, entry))
-            if len(sessions) == limit:
-                break
         if len(rows) < _BATCH:
-            exhausted = offset == end
+            exhausted = examined == len(rows)
             break
     if picker and sessions:
         from gateway.session_picker_fields import fill_picker_fields
         fill_picker_fields(store, [(row, *source) for row, source in zip(sessions, sources)])
     return {'sessions': sessions, 'scope': 'stored',
-            'next_cursor': None if exhausted else _encode_cursor(offset, binding)}
+            'next_cursor': None if exhausted else _encode_cursor(walk, binding)}
 
 
 def _closed_local_session(authority, actor, row, tip):

@@ -336,10 +336,13 @@ class TitleSource(Enum):
 
 
 class SessionOrder(Enum):
-    """Listing order: ``started_at`` or the lineage's last activity, newest first."""
+    """Listing order: ``started_at`` or the lineage's last activity, newest first; or ``STARTED_AT_ASC``,
+    ``(started_at, id)`` oldest first. That key never changes after creation, so a walk keyed on it
+    (``SessionQuery.after``) is not shifted by activity, hiding, archiving or deletion."""
 
     STARTED_AT = "started_at"
     LAST_ACTIVE = "last_active"
+    STARTED_AT_ASC = "started_at_asc"
 
 
 class SessionLifecycleStatus(Enum):
@@ -518,6 +521,20 @@ class SessionQuery:
     local_created_sources: Optional[tuple[str, ...]] = None
     #: Only rows in this workspace (``hermes -c``'s rule): the git repo root equals it, or a row without one has its cwd at or under it.
     workspace_key: Optional[str] = None
+    #: ``STARTED_AT_ASC`` only: rows whose stored ``(started_at, id)`` sorts after this key, a listed entry's ``order_key``
+    #: passed back as it came.
+    after: Optional[tuple[JsonValue, SessionId]] = None
+
+    def __post_init__(self) -> None:
+        if self.after is not None and self.order is not SessionOrder.STARTED_AT_ASC:
+            raise ValueError(f"SessionQuery.after pages STARTED_AT_ASC only, not {self.order}")
+        if self.order is SessionOrder.STARTED_AT_ASC:
+            if self.include_pinned:
+                # Pins are appended after the page, out of key order and without an order_key: a walk would skip.
+                raise ValueError("SessionQuery.include_pinned cannot page STARTED_AT_ASC")
+            if self.search_text is not None or self.id_query is not None:
+                # Both filter the LAST_ACTIVE listing only: dropped here, they would walk every row unfiltered.
+                raise ValueError("SessionQuery.search_text and id_query filter LAST_ACTIVE only")
 
 
 @dataclass(frozen=True, slots=True)
@@ -562,6 +579,10 @@ class SessionListEntry:
     lineage_ids: tuple[SessionId, ...] = ()
     continuation_kind: Optional[str] = None
     compact: bool = False
+    #: ``STARTED_AT_ASC`` listings only: the stored ``(started_at, id)`` cells the listing sorted this row on, exactly as
+    #: stored (not the decoded ``session.started_at``, which degrades an untrusted cell and rounds to microseconds), and
+    #: the stored row's id before compression projection. ``SessionQuery.after`` takes it back to resume past this row.
+    order_key: Optional[tuple[JsonValue, SessionId]] = None
 
     def as_list_row(self) -> dict[str, JsonValue]:
         row = self._head_cells()
@@ -1198,7 +1219,7 @@ class SessionRepository(Protocol):
         *,
         compact_rows: bool = False,
     ) -> tuple[SessionListEntry, ...]:
-        """One window of the listing, ordered by ``started_at`` or by the chain's last activity, then the missed pins (archived pins included), then each compression root projected to its tip. Earlier segments of a local reset lineage are left out."""
+        """One window of the listing, ordered by ``started_at`` or by the chain's last activity (``query.order``), from after ``query.after`` when set, then the missed pins (archived pins included), then each compression root projected to its tip. Earlier segments of a local reset lineage are left out."""
         ...
 
     def search_sessions(

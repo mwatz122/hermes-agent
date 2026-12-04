@@ -202,14 +202,41 @@ listener keeps working.
   - Each stored result carries `next_cursor`: an opaque string when more rows may follow, `null` when
     the listing is exhausted. A last page may be empty. Send it back as `cursor` to read the next
     page. The live scope is not paged: its result carries no `next_cursor`.
-  - A cursor is valid only with the `workspace`, `query` and `include_hidden` of the call that
-    returned it; `limit` and `picker` may change between pages. Any other cursor, a cursor this
-    method did not issue, or `query` / `cursor` with the live scope or with `title` answers
-    `invalid_params`.
-  - On an unchanged store, following `next_cursor` to `null` lists every conversation once, in the
-    order one unpaged read would. The store can change between calls (a conversation with a new
-    message moves to the front), so a later page may repeat a row an earlier page listed: key rows
-    by `session_id`. The 200 row cap per call stays.
+  - A cursor is valid only with the `workspace`, `query`, `include_hidden` and `order` of the call
+    that returned it, and an `order: "oldest"` cursor only in the same profile and for the same
+    reader (subject and grants, an operator grant included); `limit` and `picker` may change between pages. Any other cursor, a cursor this
+    method did not issue, or `query` / `cursor` / `order: "oldest"` with the live scope or with `title`
+    answers `invalid_params` (`order: "recent"`, the default, is accepted anywhere).
+  - `order: "recent"` (the default) is the picker's order: last activity, newest first. On an
+    unchanged store, following `next_cursor` to `null` lists every conversation once, in the order one
+    unpaged read would. The store can change between calls, and between the storage reads inside one
+    call: a conversation with a new message moves to the front, a hidden or archived one leaves. So a
+    later page may repeat a row an earlier page listed (key rows by `session_id`), and a walk can miss a
+    conversation and still end at `null`. Its `null` is not proof that every conversation was listed.
+  - `order: "oldest"` walks by when each conversation started, oldest first. Its cursor holds the
+    stored start time and row id behind the last conversation the page listed (for a compressed
+    conversation that is its first segment, for a closed local session its stored row, so not always
+    the listed `id`), exactly as stored, instead of a position. No write moves that key, so a new
+    message, a hidden, archived or deleted row, or a conversation started (or a local lineage reset)
+    while the walk runs never makes it skip a conversation: every conversation listable for the whole
+    walk is listed, and a client that must see every conversation (a supervisor) may rely on a `null`
+    `next_cursor` as proof of that. Rows that become listable mid-walk may or may not
+    appear, and a conversation can appear on two pages (a local lineage reset mid-walk lists its new
+    segment too; a closed local session reached from two stored rows): key rows by `session_id`. What
+    it does not cover: a local lineage whose earlier, already-walked segment becomes its listed
+    segment again mid-walk (a reset segment reopened); a local lineage reset of a segment whose stored
+    start is later than the reset (a host clock that stepped backward, a future-dated or damaged
+    start), whose new segment can start before the cursor (its key comes from the clock);
+    and a stored start time the store cannot bind back, or a key too long for a cursor (a damaged
+    cell, a very long id), which answers `storage_unavailable` when a page would resume on it rather
+    than restarting or skipping. `query`
+    is refused with this order, and so is a reader the stored scope offers no rows to (not the native
+    transport that may resume them): `permission_denied`, never an empty walk that ends at `null`.
+    Runtimes that serve it advertise `session-list-stable-walk-v1`, and a client gates on that
+    capability: an older gateway refuses `order` with `invalid_params`, and the standalone TUI
+    gateway's `session.list` refuses it (and `scope` and `cursor`) as out-of-sync params (`4000`)
+    and never returns a `next_cursor`. A missing `next_cursor` is never a `null` one.
+  - The 200 row cap per call stays.
 - `session.transcript({session_id, subagent_id?, cursor?, limit?, order?, inline_images?})` reads a
   conversation without attaching to it (`gateway/session_stored_reads.py`). It is authorized as
   `session.resume`'s read (`SessionAuthority.authorize`, `session:read`: profile, owner or operator).
