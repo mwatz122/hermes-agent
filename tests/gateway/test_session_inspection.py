@@ -349,6 +349,41 @@ async def test_metadata_inspection_reads_only_visibility_of_the_unadopted_tip(ow
     assert not connection.subscriptions and db.admissions.get(admission_id=pending.admission_id).status == 'queued'
 
 
+@pytest.mark.parametrize('advance_epoch', [
+    pytest.param(False, id='same-epoch'),
+    pytest.param(True, id='new-epoch', marks=pytest.mark.requires_wal),
+])
+def test_metadata_inspection_checks_durable_epoch_after_projection(owner, monkeypatch, advance_epoch):
+    _, _, authority, connection, ref = owner
+    db = authority.persistence
+    for _ in range(6):
+        authority.epoch = db.runtime.begin_epoch(instance_id=authority.instance_id)
+    assert authority.epoch == db.runtime.current_epoch() == 7
+    db.sessions.set_archived(ref.session_id, True)
+    authority.sessions.clear()
+    visibility_flags = db.sessions.visibility_flags
+
+    def read_visibility(sid):
+        if advance_epoch:
+            # The writer commits, but this worker's pinned SQLite read still sees epoch 7.
+            assert db.runtime.begin_epoch(instance_id='successor') == 8
+            assert db.runtime.current_epoch() == 7
+        return visibility_flags(sid)
+
+    monkeypatch.setattr(db.sessions, 'visibility_flags', read_visibility)
+    request = _request(ref, method='session.inspect.metadata')
+    response = _dispatch_inline(connection, request, monkeypatch)
+    assert authority.epoch == 7
+    assert db.runtime.current_epoch() == (8 if advance_epoch else 7)
+    assert not authority.sessions and not connection.subscriptions
+    if advance_epoch:
+        assert response.get('error', {}).get('message') == 'stale_epoch', response
+    else:
+        projection = response['result']
+        assert (projection['resolved_id'], projection['archived'], projection['authority_epoch']) == (
+            ref.session_id, True, 7)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('case', ['ambiguous', 'invalid-flag', 'corrupt-lineage-marker', 'unpublished-tip'])
 async def test_metadata_inspection_refuses_unqualified_physical_visibility(owner, monkeypatch, case):
