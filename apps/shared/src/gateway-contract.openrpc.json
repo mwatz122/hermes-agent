@@ -40177,6 +40177,69 @@
         "title": "SessionInspection",
         "type": "object"
       },
+      "SessionInspectionMetadata": {
+        "additionalProperties": false,
+        "description": "Receipt identity and visibility of the uniquely resolved physical segment, without controls.",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile_id": {
+            "title": "Profile Id",
+            "type": "string"
+          },
+          "instance_id": {
+            "title": "Instance Id",
+            "type": "string"
+          },
+          "authority_epoch": {
+            "title": "Authority Epoch",
+            "type": "integer"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "execution_generation": {
+            "title": "Execution Generation",
+            "type": "integer"
+          },
+          "resolved_id": {
+            "title": "Resolved Id",
+            "type": "string"
+          },
+          "lineage": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Lineage",
+            "type": "array"
+          },
+          "archived": {
+            "title": "Archived",
+            "type": "boolean"
+          },
+          "hidden": {
+            "title": "Hidden",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "session_id",
+          "profile_id",
+          "instance_id",
+          "authority_epoch",
+          "revision",
+          "execution_generation",
+          "resolved_id",
+          "lineage",
+          "archived",
+          "hidden"
+        ],
+        "title": "SessionInspectionMetadata",
+        "type": "object"
+      },
       "SessionInterruptParams": {
         "additionalProperties": false,
         "properties": {
@@ -51974,6 +52037,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/SessionInspection"
+        }
+      }
+    },
+    {
+      "name": "session.inspect.metadata",
+      "summary": "Read only receipt identity, lineage and visibility of an exact local session. Ambiguous compression refuses. No control or conversation content is loaded, no route is restored, and no input ownership changes. Discover with session-inspect-metadata-v1.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalSessionParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionInspectionMetadata"
         }
       }
     },

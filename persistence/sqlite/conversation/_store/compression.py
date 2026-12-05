@@ -25,7 +25,7 @@ _COOLDOWN_ROW_SQL = (
 )
 
 
-_CHAIN_STEP_SQL = f"""
+_CHAIN_CHILDREN_SQL = f"""
                     SELECT child.id
                     FROM sessions parent
                     JOIN sessions child ON child.parent_session_id = parent.id
@@ -35,6 +35,8 @@ _CHAIN_STEP_SQL = f"""
                       AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL
                       AND NOT ({_RESET_CHILD_SQL.format(a='child')})
                       AND COALESCE(child.source, '') != 'tool'
+                    """
+_CHAIN_STEP_SQL = f"""{_CHAIN_CHILDREN_SQL}
                     ORDER BY
                       CASE
                         WHEN child.end_reason = 'compression' THEN 0
