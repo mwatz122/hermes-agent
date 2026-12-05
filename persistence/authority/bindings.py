@@ -293,6 +293,12 @@ class SessionBindingRepository(Protocol):
         """The stored creation receipt; no receipt, an undecodable one or one that is not an object is ``storage_unavailable``. The identity is not checked against the addressed id."""
         ...
 
+    def receipt_identity(self, session_id: SessionId) -> Mapping[str, JsonValue]:
+        """Stored local receipt fields without the private launch policy. The caller authorizes
+        the principal and validates the route and lineage before using this projection. No session
+        is ``not_found``, an absent or undecodable receipt for a stored session is ``storage_unavailable``."""
+        ...
+
     def local_session_ids(self) -> list[SessionId]:
         """Every id holding a creation receipt, in store order."""
         ...
@@ -324,8 +330,8 @@ class SessionBindingRepository(Protocol):
     def restorable(self, receipt: SessionBinding, *, require_unambiguous: bool = False) -> SessionBinding:
         """The passed receipt as a restore would commit it, in one read that writes nothing.
 
-        With ``require_unambiguous``, refuse multiple plausible compression children instead of
-        applying the picker's ordering to select one for an exclusion proof.
+        With ``require_unambiguous``, refuse multiple plausible compression children or a
+        compression-ended tip with no qualified successor. Neither is current visibility proof.
         """
         ...
 
