@@ -172,10 +172,12 @@ def test_metadata_batch_uses_one_snapshot_during_final_visibility_read(metadata_
 def test_metadata_batch_authorizes_each_slot_without_content(metadata_batch_owner, monkeypatch):
     from gateway import session_ancillary, session_policy
     from gateway.session_contract import SessionRef
+    from persistence.conversation.sessions import NewSession
 
     authority, connection, db, reserve, _ = metadata_batch_owner
     owned = reserve('owned')
     foreign = reserve('foreign', replace(connection.actor, subject='foreign'))
+    db.sessions.create(NewSession(session_id='ordinary', source='cli'))
     db.sessions.set_archived(owned, True)
     db.sessions.set_archived(foreign, True)
     full = _dispatch_inline(connection, _request(SessionRef(authority.profile_id, owned)), monkeypatch)
@@ -197,9 +199,10 @@ def test_metadata_batch_authorizes_each_slot_without_content(metadata_batch_owne
     monkeypatch.setattr(db.sessions, 'list_row', forbid)
     monkeypatch.setattr(db.sessions, 'get', forbid)
     monkeypatch.setattr(db.sessions, 'metadata', owned_metadata)
-    result = _dispatch_inline(connection, _metadata_batch_request([foreign, owned, 'absent']), monkeypatch)
-    first, proof, third = result['result']['projections']
-    assert first is third is None
+    result = _dispatch_inline(connection, _metadata_batch_request([foreign, owned, 'ordinary', 'absent']), monkeypatch)
+    assert 'result' in result, result
+    first, proof, ordinary, absent = result['result']['projections']
+    assert first is ordinary is absent is None
     assert proof == {
         'session_id': owned, 'resolved_id': owned, 'lineage': [owned], 'archived': True, 'hidden': False,
         'profile_id': authority.profile_id, 'instance_id': authority.instance_id,
@@ -221,13 +224,22 @@ def test_metadata_batch_rejects_invalid_ids_before_reading(metadata_batch_owner,
         assert reply['error']['message'] == 'invalid_params'
 
 
-@pytest.mark.parametrize('failure', ['store', 'epoch'])
+@pytest.mark.parametrize('failure', ['store', 'epoch', 'receipt'])
 def test_metadata_batch_discards_earlier_proof_on_global_failure(metadata_batch_owner, monkeypatch, failure):
     from persistence import PermanentStoreError
+    from tests.contracts._reference._authority import authority_state
+    from tests.contracts._reference.authority.bindings_lineage import RECEIPT_PREFIX
 
     _, connection, db, reserve, backend_name = metadata_batch_owner
     first, second = reserve('first'), reserve('second')
     db.sessions.set_archived(first, True)
+    if failure == 'receipt':
+        # The principal qualifies, but the stored receipt is missing its entry.
+        malformed = json.dumps({'principal_id': connection.actor.subject})
+        if backend_name == 'sqlite':
+            db.state_meta.set(policy_key(second), malformed)
+        else:
+            authority_state(db, db.scope).snapshot['meta'][RECEIPT_PREFIX + second] = malformed
     visibility = db.sessions.visibility_flags
     read_ids = []
 
@@ -241,7 +253,7 @@ def test_metadata_batch_discards_earlier_proof_on_global_failure(metadata_batch_
 
     monkeypatch.setattr(db.sessions, 'visibility_flags', fail_on_second)
     result = _dispatch_inline(connection, _metadata_batch_request([first, second]), monkeypatch)
-    assert read_ids == [first, second]
+    assert read_ids == ([first] if failure == 'receipt' else [first, second])
     assert 'result' not in result
     expected = 'stale_epoch' if failure == 'epoch' and backend_name == 'sqlite' else 'storage_unavailable'
     assert result['error']['message'] == expected

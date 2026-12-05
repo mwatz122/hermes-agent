@@ -14,6 +14,7 @@ import pytest
 from persistence import AuthorityRefusal, FenceStale, SessionId, StaleFenceKind, TurnLeaseLost
 from persistence.authority.bindings import NewSessionBinding, local_session_id
 from persistence.conversation.sessions import NewSession
+from tests.contracts._reference import open_reference_backend
 from tests.contracts._reference._authority import InjectedFailure, authority_state
 from tests.contracts._reference.authority.bindings import BETWEEN_ROUTE_AND_RECEIPT, BETWEEN_SESSION_AND_ROUTE
 from tests.contracts.conftest import require_capability, require_failpoints
@@ -76,7 +77,10 @@ def test_receipt_identity_visibility_and_strict_restorable(backend, scope_a):
     store.sessions.set_hidden(sid, True)
     assert store.sessions.visibility_flags(sid) == (True, True)
     assert store.sessions.visibility_flags("missing") is None
+    store.sessions.create(NewSession(session_id="ordinary", source="cli"))
     assert_refusal(lambda: store.bindings.receipt_identity("missing"), "not_found")
+    assert_refusal(lambda: store.bindings.receipt_identity("ordinary"), "not_found")
+    assert_refusal(lambda: store.bindings.receipt("ordinary"), "storage_unavailable")
     # The read-only legacy resolution still allows a compression-ended tip whose
     # successor has not been published. Metadata must not infer a visibility proof.
     store.sessions.end(sid, "compression")

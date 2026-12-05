@@ -295,8 +295,9 @@ class SessionBindingRepository(Protocol):
 
     def receipt_identity(self, session_id: SessionId) -> Mapping[str, JsonValue]:
         """Stored local receipt fields without the private launch policy. The caller authorizes
-        the principal and validates the route and lineage before using this projection. No session
-        is ``not_found``, an absent or undecodable receipt for a stored session is ``storage_unavailable``."""
+        the principal and validates the route and lineage before using this projection. No receipt
+        is ``not_found``, regardless of whether the session row exists. An invalid stored receipt is
+        not treated as missing."""
         ...
 
     def local_session_ids(self) -> list[SessionId]:
