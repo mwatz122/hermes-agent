@@ -163,7 +163,10 @@ def owned_receipt(authority, sid):
     hashes it (``local_session_id``; a legacy-adopted receipt is bound by its route alone), so a
     store that moved with its profile (another machine, a moved home) still owns its rows. Its
     owner is this store; the route namespace binds the profile."""
-    receipt = _stored_receipt(authority, sid)
+    return _owned_receipt(authority, sid, _stored_receipt(authority, sid))
+
+
+def _owned_receipt(authority, sid, receipt):
     chat_id = (receipt['legacy_session_id'] if 'legacy_session_id' in receipt else
                local_session_id(receipt['profile_id'], receipt['principal_id'], receipt['request_id']))
     if receipt['session_id'] != sid or sid != chat_id:
@@ -173,15 +176,38 @@ def owned_receipt(authority, sid):
     return receipt, source, route, _checked_entry(authority, receipt, source, route)
 
 
-def restorable_receipt(authority, sid, *, require_unambiguous=False):
+def restorable_receipt(authority, sid):
     """*sid*'s receipt and entry once ``restore_local_session``'s checks on the stored receipt pass,
     judged read-only: ``owned_receipt`` plus the stored policy and lineage. A compression catch-up
     still to adopt is judged as the restore would commit it (``bindings.restorable``)."""
-    from gateway.session_local_adoption import _binding
     from gateway.session_policy import restore_policy
-    receipt, source, route, entry = owned_receipt(authority, sid)
+    owned = owned_receipt(authority, sid)
+    receipt = owned[0]
     restore_policy(receipt['policy'])
-    judged = authority_persistence(authority).bindings.restorable(_binding(receipt),
+    return _restorable_target(authority, owned)
+
+
+def metadata_receipt(authority, sid, actor):
+    """Authorize from the receipt's principal before interpreting its route or lineage."""
+    from gateway.owner_identity import same_owner
+    receipt = dict(authority_persistence(authority).bindings.receipt_identity(sid))
+    principal = receipt['principal_id']
+    if not isinstance(principal, str) or not principal:
+        raise AuthorityRefusal('storage_unavailable')
+    if not same_owner(principal, actor.subject) and 'session:operator' not in actor.capabilities:
+        raise AuthorityRefusal('permission_denied')
+    lineage = receipt.setdefault('lineage', [sid])
+    if not isinstance(lineage, list) or not lineage or any(not isinstance(s, str) or not s for s in lineage):
+        raise AuthorityRefusal('storage_unavailable')
+    return _restorable_target(authority, _owned_receipt(authority, sid, receipt), require_unambiguous=True)
+
+
+def _restorable_target(authority, owned, *, require_unambiguous=False):
+    from gateway.session_local_adoption import _binding
+    receipt, source, route, entry = owned
+    # The lineage resolver takes a binding but does not use launch policy.
+    binding = _binding({**receipt, 'policy': {}} if require_unambiguous else receipt)
+    judged = authority_persistence(authority).bindings.restorable(binding,
                                                                  require_unambiguous=require_unambiguous)
     if judged.current_target == receipt['entry']['session_id']:
         return receipt, entry

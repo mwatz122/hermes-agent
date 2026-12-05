@@ -97,6 +97,11 @@ class SQLiteSessionBindingRepository:
         with refused():
             return _local.binding_record(_local.local_receipt(self._store.holder(), session_id))
 
+    def receipt_identity(self, session_id: SessionId) -> Mapping[str, JsonValue]:
+        holder = self._store.holder()
+        with refused(holder, session_id):
+            return _local.local_receipt(holder, session_id, include_policy=False)
+
     def local_session_ids(self) -> list[SessionId]:
         with refused():
             return [SessionId(sid) for sid in _local.local_session_ids(self._store.holder())]
