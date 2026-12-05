@@ -5754,6 +5754,17 @@ export interface SessionInspectionMetadata {
   archived: boolean
   hidden: boolean
 }
+export interface SessionInspectionMetadataBatchParams {
+  profile?: string | null
+  session_ids: string[]
+}
+/** One store snapshot and authority for all requested IDs. */
+export interface SessionInspectionMetadataBatch {
+  profile_id: string
+  instance_id: string
+  authority_epoch: number
+  projections: (SessionInspectionMetadata | null)[]
+}
 /** Open: the plugin's handler owns every other key. ``session_id`` names the session the call acts in and passes that session's authorization first. */
 export interface PluginRpcParams {
   session_id?: string | null
@@ -7375,6 +7386,8 @@ export interface CanonicalRpcMethods {
   'session.inspect': { params: CanonicalSessionParams; result: SessionInspection }
   /** Read only receipt identity, lineage and visibility of an exact local session. Ambiguous compression refuses. No control or conversation content is loaded, no route is restored, and no input ownership changes. Discover with session-inspect-metadata-v1. */
   'session.inspect.metadata': { params: CanonicalSessionParams; result: SessionInspectionMetadata }
+  /** Project up to 16 distinct exact local IDs from one consistent store snapshot. Missing, unowned or stale individual subjects yield null slots. Store or authority failure refuses the entire batch. Never loads controls, adopts or restores a route. Discover with session-inspect-metadata-batch-v1. */
+  'session.inspect.metadata.batch': { params: SessionInspectionMetadataBatchParams; result: SessionInspectionMetadataBatch }
   'session.interrupt': { params: CanonicalControlParams; result: CanonicalSessionHandle }
   'session.list': { params: CanonicalListParams; result: CanonicalListResult }
   /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import). */
@@ -7444,6 +7457,7 @@ export const CANONICAL_RPC_METHODS = [
   'session.info',
   'session.inspect',
   'session.inspect.metadata',
+  'session.inspect.metadata.batch',
   'session.interrupt',
   'session.list',
   'session.mutate',

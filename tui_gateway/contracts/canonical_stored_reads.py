@@ -4,11 +4,13 @@ A picker previews a conversation before it opens it: ``session.resume`` would su
 pane, and ``session.events.since`` replays only what an attached viewer missed. A poller follows a
 conversation, or one of its delegated children (``subagent_id``), from the cursor it holds.
 """
-from typing import Literal
+from typing import Annotated, Literal
+
+from pydantic import Field
 
 from .base import Result
 from .canonical_sessions import CanonicalSessionParams
-from .common import TranscriptMessage
+from .common import ProfileParams, TranscriptMessage
 from .config_free_tier_control import SessionControlSnapshot
 from .registry import canonical_method
 
@@ -131,3 +133,31 @@ canonical_method('session.inspect.metadata', params=CanonicalSessionParams, resu
                  doc="Read only receipt identity, lineage and visibility of an exact local session. "
                      "Ambiguous compression refuses. No control or conversation content is loaded, "
                      "no route is restored, and no input ownership changes. Discover with session-inspect-metadata-v1.")
+
+
+METADATA_INSPECTION_MAX_IDS = 16
+METADATA_INSPECTION_ID_LENGTH = 256
+
+
+class SessionInspectionMetadataBatchParams(ProfileParams):
+    # Exact, distinct IDs. Never paginate a visibility decision across store snapshots.
+    session_ids: list[Annotated[str, Field(min_length=1, max_length=METADATA_INSPECTION_ID_LENGTH)]] = Field(
+        min_length=1, max_length=METADATA_INSPECTION_MAX_IDS, json_schema_extra={"uniqueItems": True})
+
+
+class SessionInspectionMetadataBatch(Result):
+    """One store snapshot and authority for all requested IDs."""
+
+    profile_id: str
+    instance_id: str
+    authority_epoch: int
+    # One slot per request ID, in order. Null carries no proof about an absent or refused subject.
+    projections: list[SessionInspectionMetadata | None]
+
+
+canonical_method('session.inspect.metadata.batch', params=SessionInspectionMetadataBatchParams,
+                 result=SessionInspectionMetadataBatch,
+                 doc="Project up to 16 distinct exact local IDs from one consistent store snapshot. "
+                     "Missing, unowned or stale individual subjects yield null slots. Store or authority "
+                     "failure refuses the entire batch. Never loads controls, adopts or restores a route. "
+                     "Discover with session-inspect-metadata-batch-v1.")
