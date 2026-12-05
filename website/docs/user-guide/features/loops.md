@@ -114,6 +114,7 @@ A real user message always wins over both — a wakeup never interrupts a runnin
 - **One loop per session.** Setting a new `/loop` replaces the old one. Run several loops by running several sessions (or use cron for a fleet of schedules).
 - **Interrupting a wakeup turn (Ctrl+C) pauses the loop** — recoverable with `/loop resume`, so cancel actually means cancel.
 - **Token cost scales with cadence.** Every tick is a full agent turn. Match the interval to how often the state actually changes; prefer self-pacing for idle waits.
+- **A client can correct the next wakeup.** `session.loop_correction` (native gateway protocol, `session:control`) queues one correction for the next wakeup of a session's fixed-interval gateway loop. It is fenced to that session, the loop's `loop_revision` and the session's idle `execution_generation`, and is appended to that wakeup's own prompt, labeled as not coming from the user; it never becomes a turn of its own. If anything ran or was queued in the session since (a person's message included), or the loop was paused, stopped or replaced, it is withdrawn instead. Its receipt (`action: status`) reads `pending`, `delivering`, then `consumed` once that wakeup completes, or `withdrawn` / `uncertain` with a reason; an exact retry of the same `intent_id` replays it. It grants no permission and lifts no hold.
 
 ## Heartbeats are loops now
 

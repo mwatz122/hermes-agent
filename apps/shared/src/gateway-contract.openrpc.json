@@ -40941,6 +40941,184 @@
         "title": "SessionLiveInfo",
         "type": "object"
       },
+      "SessionLoopCorrectionParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "queue",
+              "withdraw",
+              "status"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "intent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Intent Id"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          },
+          "loop_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Loop Revision"
+          },
+          "execution_generation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Execution Generation"
+          }
+        },
+        "required": [
+          "session_id",
+          "action"
+        ],
+        "title": "SessionLoopCorrectionParams",
+        "type": "object"
+      },
+      "SessionLoopCorrectionResult": {
+        "additionalProperties": false,
+        "description": "``gateway/session_loop_correction.py``: the loop as it stands and, when ``intent_id`` names it, that\ncorrection's receipt. ``state``: pending -> delivering (bound to a wake's claim) -> consumed (that wake\ncompleted), or withdrawn / uncertain (the loop stopped mid-wake) with ``reason``.",
+        "properties": {
+          "loop_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loop Status"
+          },
+          "loop_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loop Revision"
+          },
+          "awaiting_response": {
+            "title": "Awaiting Response",
+            "type": "boolean"
+          },
+          "intent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Intent Id"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pending",
+                  "delivering",
+                  "consumed",
+                  "withdrawn",
+                  "uncertain"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "State"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "tick": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tick"
+          }
+        },
+        "required": [
+          "loop_status",
+          "loop_revision",
+          "awaiting_response"
+        ],
+        "title": "SessionLoopCorrectionResult",
+        "type": "object"
+      },
       "SessionMostRecentParams": {
         "additionalProperties": false,
         "properties": {
@@ -52338,6 +52516,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/CanonicalListResult"
+        }
+      }
+    },
+    {
+      "name": "session.loop_correction",
+      "summary": "Queue, withdraw or read a correction for the next wake of the session's active interval /loop. The correction is fenced to the session's profile and id, the loop revision and the idle execution generation; it is delivered inside that wake's own prompt (never as a turn of its own) only when the session is still idle at that generation with nothing queued, else withdrawn. It grants no permission and clears no hold. Refusals: invalid_params, profile_mismatch, permission_denied, not_found, unsupported_session (cron or managed worker), viewer_driven, session_busy, session_unknown, input_pending, generation_mismatch, loop_inactive, unsupported_loop, loop_revision_mismatch, loop_busy, correction_pending, correction_delivering, intent_conflict, loop_changed.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/SessionLoopCorrectionParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionLoopCorrectionResult"
         }
       }
     },

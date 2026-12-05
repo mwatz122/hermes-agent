@@ -206,6 +206,11 @@ class LoopState:
     queued_turn: str = ""
     # Set in the /heartbeat form (``--later --forever``): ticks deliver as quietly as heartbeats did.
     quiet: bool = False
+    # A correction an authorized client queued for the next wake (``session.loop_correction``), and then its
+    # receipt: ``pending`` until a fenced tick binds it to that tick's claim (``delivering``), terminal
+    # ``consumed`` / ``withdrawn`` / ``uncertain`` after. Kept on the loop row so the claim's own
+    # compare-and-set writes settle it; ``{}`` when none was ever queued.
+    correction: dict[str, Any] = field(default_factory=dict)
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)
@@ -221,6 +226,7 @@ class LoopState:
             "paused_reason": data.get("paused_reason"),
             "last_stop_reason": data.get("last_stop_reason"),
             "route": route if isinstance(route, dict) else {},
+            "correction": data["correction"] if isinstance(data.get("correction"), dict) else {},
         }
         # Remaining scalar fields: missing key -> dataclass default; present-but-falsy -> type zero.
         casts = {"str": str, "int": int, "float": float, "bool": bool}

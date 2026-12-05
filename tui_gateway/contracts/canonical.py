@@ -377,6 +377,44 @@ canonical_method("session.automation", params=SessionAutomationParams, result=Se
                      "goal judge, quality gates), run by the owner on the session's row.")
 
 
+class SessionLoopCorrectionParams(ProfileParams):
+    session_id: str
+    action: Literal["queue", "withdraw", "status"]
+    # The caller's own idempotency key: an exact retry replays the receipt. Optional only for ``status``.
+    intent_id: str | None = None
+    # ``queue`` only: the text, and the fence it was decided on (the loop's ``loop_revision`` and the
+    # session's idle ``execution_generation``, both as this owner reported them).
+    text: str | None = None
+    loop_revision: str | None = None
+    execution_generation: int | None = None
+
+
+class SessionLoopCorrectionResult(Result):
+    """``gateway/session_loop_correction.py``: the loop as it stands and, when ``intent_id`` names it, that
+    correction's receipt. ``state``: pending -> delivering (bound to a wake's claim) -> consumed (that wake
+    completed), or withdrawn / uncertain (the loop stopped mid-wake) with ``reason``."""
+
+    loop_status: str | None
+    loop_revision: str | None
+    awaiting_response: bool
+    intent_id: str | None = None
+    state: Literal["pending", "delivering", "consumed", "withdrawn", "uncertain"] | None = None
+    reason: str | None = None
+    tick: int | None = None
+
+
+canonical_method("session.loop_correction", params=SessionLoopCorrectionParams, result=SessionLoopCorrectionResult,
+                 doc="Queue, withdraw or read a correction for the next wake of the session's active interval "
+                     "/loop. The correction is fenced to the session's profile and id, the loop revision and the "
+                     "idle execution generation; it is delivered inside that wake's own prompt (never as a turn of "
+                     "its own) only when the session is still idle at that generation with nothing queued, else "
+                     "withdrawn. It grants no permission and clears no hold. Refusals: invalid_params, "
+                     "profile_mismatch, permission_denied, not_found, unsupported_session (cron or managed "
+                     "worker), viewer_driven, session_busy, session_unknown, input_pending, "
+                     "generation_mismatch, loop_inactive, unsupported_loop, loop_revision_mismatch, loop_busy, "
+                     "correction_pending, correction_delivering, intent_conflict, loop_changed.")
+
+
 class SessionDetachParams(Params):
     session_id: str
     subscription_id: str

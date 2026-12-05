@@ -310,6 +310,8 @@ class AuthorityConnection:
         handlers['session.active_list'] = partial(active_list, self)
         from gateway.session_viewer_automation import automation
         handlers['session.automation'] = partial(automation, self)
+        from gateway.session_loop_correction import handlers as loop_correction_handlers
+        handlers.update(loop_correction_handlers(self))
         from gateway.session_reactions import react
         handlers['message.react'] = partial(react, self)
         from gateway.session_clarify_lock import clarify_lock
