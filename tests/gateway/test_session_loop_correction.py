@@ -189,19 +189,50 @@ async def test_input_between_the_fence_check_and_the_wake_admission_keeps_the_co
     assert (receipt['state'], receipt['reason']) == ('withdrawn', 'generation_mismatch')
 
 
+async def _cycle(owner, sid, generation, revision, intents):
+    """Queue then withdraw each intent, each fenced to the revision the previous answer reported; the queue
+    requests as sent, for a delayed retry to replay them."""
+    sent = {}
+    for intent in intents:
+        sent[intent] = {'intent_id': intent, 'text': f'{CORRECTION} ({intent})', 'loop_revision': revision,
+                        'execution_generation': generation}
+        queued = await _rpc(owner, sid, action='queue', **sent[intent])
+        assert queued['state'] == 'pending' and queued['loop_revision'] != revision
+        withdrawn = await _rpc(owner, sid, action='withdraw', intent_id=intent)
+        assert withdrawn['state'] == 'withdrawn'
+        revision = withdrawn['loop_revision']
+    return sent
+
+
 @pytest.mark.asyncio
 async def test_a_delayed_retry_of_a_withdrawn_intent_never_rearms_after_later_ones(monkeypatch):
     owner = await _owner(monkeypatch)
     sid, generation, revision = await _idle_loop(owner)
-
-    async def queue(intent):
-        return await _rpc(owner, sid, action='queue', intent_id=intent, text=f'{CORRECTION} ({intent})',
-                          loop_revision=revision, execution_generation=generation)
-    for intent in ('nudge-a', 'nudge-b'):
-        assert (await queue(intent))['state'] == 'pending'
-        assert (await _rpc(owner, sid, action='withdraw', intent_id=intent))['state'] == 'withdrawn'
-    retry = await queue('nudge-a')  # the gateway delivers A's first request again, late
+    sent = await _cycle(owner, sid, generation, revision, ('nudge-a', 'nudge-b'))
+    retry = await _rpc(owner, sid, action='queue', **sent['nudge-a'])  # A's first request, delivered again late
     assert (retry['intent_id'], retry['state'], retry['reason']) == ('nudge-a', 'withdrawn', 'caller_withdrew')
+    wake = await _fire(owner, sid)
+    assert CORRECTION not in wake
+
+
+@pytest.mark.asyncio
+async def test_a_retry_of_an_intent_forgotten_past_the_receipt_bound_is_refused_never_queued(monkeypatch):
+    from hermes_cli.loops import CORRECTION_TOMBSTONES
+    from persistence.core.errors import AuthorityRefusal
+    owner = await _owner(monkeypatch)
+    sid, generation, revision = await _idle_loop(owner)
+    intents = [f'nudge-{n}' for n in range(CORRECTION_TOMBSTONES + 3)]  # 35: the two oldest are forgotten
+    sent = await _cycle(owner, sid, generation, revision, intents)
+
+    with pytest.raises(AuthorityRefusal, match='not_found'):
+        await _rpc(owner, sid, action='status', intent_id='nudge-0')  # unknown now, never a made-up outcome
+    for request in (sent['nudge-0'], {**sent['nudge-0'], 'text': 'some other correction'}):
+        with pytest.raises(AuthorityRefusal, match='loop_revision_mismatch'):
+            await _rpc(owner, sid, action='queue', **request)
+    retained = await _rpc(owner, sid, action='queue', **sent['nudge-2'])  # the oldest one still remembered
+    assert (retained['intent_id'], retained['state'], retained['reason']) == ('nudge-2', 'withdrawn', 'caller_withdrew')
+    with pytest.raises(AuthorityRefusal, match='intent_conflict'):
+        await _rpc(owner, sid, action='queue', **{**sent['nudge-2'], 'text': 'some other correction'})
     wake = await _fire(owner, sid)
     assert CORRECTION not in wake
 

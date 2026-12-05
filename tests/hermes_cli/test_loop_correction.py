@@ -245,6 +245,52 @@ def test_a_delayed_retry_of_an_intent_settled_before_later_ones_replays_it(home)
         _queue(LoopManager(SID), intent="intent-a", text="different text")
 
 
+def test_an_intent_forgotten_past_the_receipt_bound_is_never_queued_again(home):
+    from hermes_cli.loops import CORRECTION_TOMBSTONES
+    _loop()
+    first_revision = LoopManager(SID).state.revision()
+    _queue(LoopManager(SID), intent="old", text="old text", revision=first_revision)
+    assert LoopManager(SID).state.revision() != first_revision  # a queued intent moves the correction fence
+    LoopManager(SID).withdraw_correction("old")
+    for n in range(CORRECTION_TOMBSTONES + 1):
+        _queue(LoopManager(SID), intent=f"later-{n}", text=f"text {n}")
+        LoopManager(SID).withdraw_correction(f"later-{n}")
+    with pytest.raises(LoopCorrectionRefusal, match="not_found"):
+        LoopManager(SID).correction_receipt("old")  # forgotten: unknown, never a made-up outcome
+    for text in ("old text", "different text"):  # the delayed exact retry, and the same id with other text
+        with pytest.raises(LoopCorrectionRefusal, match="loop_revision_mismatch"):
+            _queue(LoopManager(SID), intent="old", text=text, revision=first_revision)
+    assert LoopManager(SID).state.correction["intent_id"] == f"later-{CORRECTION_TOMBSTONES}"
+
+
+def _stale_active():
+    return _loop()
+
+
+def _stale_paused():
+    _loop().pause()
+    return LoopManager(SID)
+
+
+@pytest.mark.parametrize("stale_setup, control, new_status", [
+    (_stale_active, lambda mgr: mgr.pause(), "active"),
+    (_stale_active, lambda mgr: mgr.clear(), "active"),
+    (_stale_paused, lambda mgr: mgr.resume(), "paused"),
+])
+def test_a_control_from_a_manager_that_read_a_replaced_loop_never_acts_on_the_new_one(
+        home, stale_setup, control, new_status):
+    stale = stale_setup()  # read the first loop
+    _replace(LoopManager(SID))
+    if new_status == "active":
+        _queue(LoopManager(SID))
+    else:
+        LoopManager(SID).pause()
+    assert not control(stale)
+    state = LoopManager(SID).state
+    assert (state.prompt, state.status) == ("another task", new_status)
+    assert new_status == "paused" or state.correction["state"] == "pending"
+
+
 def test_withdraw_settles_only_a_pending_correction(home):
     _queue(_loop())
     receipt = LoopManager(SID).withdraw_correction("intent-1")

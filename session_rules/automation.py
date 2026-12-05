@@ -213,6 +213,9 @@ class LoopState:
     # ever queued. Earlier settled corrections keep a bounded receipt each (no text), newest last.
     correction: dict[str, Any] = field(default_factory=dict)
     settled_corrections: list[dict[str, Any]] = field(default_factory=list)
+    # Corrections ever queued on this loop: part of its correction revision, so a request fenced before a later
+    # intent was queued (a delayed retry whose settled receipt was since forgotten) can never be accepted anew.
+    corrections_queued: int = 0
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)

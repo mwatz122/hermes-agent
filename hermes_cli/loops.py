@@ -80,7 +80,8 @@ WAKE_CORRECTION_TEMPLATE = (
 # A correction no wake has carried yet, and one bound to the claim of the wake carrying it.
 CORRECTION_OPEN = frozenset({"pending", "delivering"})
 # Settled intents a loop row remembers past the current one, so a delayed retry of an old intent replays its
-# receipt instead of queueing the text again.
+# receipt instead of queueing the text again. A retry of an intent forgotten past this bound still never queues:
+# its loop revision predates the intents queued since (``LoopState.revision``), and it is refused as stale.
 CORRECTION_TOMBSTONES = 32
 # A user control (pause, resume, stop, replace) re-applies itself to the row that won a write race this many times.
 _CONTROL_ATTEMPTS = 8
@@ -227,9 +228,10 @@ class LoopState(_StoredLoopState):
         return "due now" if remaining <= 0 else f"next in {format_interval(remaining)}"
 
     def revision(self) -> str:
-        """Opaque fence for "this loop, before its next wake": a replaced loop (new ``created_at``) or a fired
-        wake (``ticks_fired``) changes it."""
-        return f"{self.created_at!r}:{self.ticks_fired}"
+        """Opaque fence for "this loop, before its next wake and its next correction": a replaced loop (new
+        ``created_at``), a fired wake (``ticks_fired``) or a newly queued correction intent changes it. Only the
+        correction fence reads it."""
+        return f"{self.created_at!r}:{self.ticks_fired}:{self.corrections_queued}"
 
 
 _META_PREFIX = "loop:"
@@ -371,6 +373,11 @@ def _dash(reason: Optional[str]) -> str:
     return f" — {reason}" if reason else ""
 
 
+def _loop_identity(state: Optional[LoopState]) -> Optional[float]:
+    """Which loop a row holds (``created_at``: a replace makes a new one), None for no loop or a stopped one."""
+    return state.created_at if state is not None and state.status != "cleared" else None
+
+
 def _text_digest(text: str) -> str:
     return hashlib.sha256((text or "").strip().encode("utf-8", "replace")).hexdigest()
 
@@ -437,12 +444,15 @@ class LoopManager:
         self.refresh()
         return False
 
-    def _control(self, apply) -> bool:
+    def _control(self, apply, *, same_loop: bool = True) -> bool:
         """Apply a user control to the row as it stands: *apply* mutates ``self._state`` (False: nothing to do)
         and the write is compare-and-set, re-applied to the reloaded row when another writer won. A manager that
-        read the row before a correction was queued, carried or settled never erases or regresses it."""
+        read the row before a correction was queued, carried or settled never erases or regresses it. With
+        *same_loop* the control belongs to the loop this manager read: once that loop was replaced or removed, a
+        retry does nothing rather than act on the newer loop (False)."""
+        loop = _loop_identity(self._state)
         for _ in range(_CONTROL_ATTEMPTS):
-            if not apply():
+            if (same_loop and _loop_identity(self._state) != loop) or not apply():
                 return False
             if self._raw is None:  # no row yet: nothing to race with
                 self._save()
@@ -523,11 +533,14 @@ class LoopManager:
                 self._close_correction("loop_replaced")
                 state.correction = self._state.correction
                 state.settled_corrections = self._state.settled_corrections
+                state.corrections_queued = self._state.corrections_queued  # never reissue a revision on this row
             self._state = state
             return True
 
-        self.refresh()  # replace the row as it stands, a stopped one included (its receipts carry over)
-        self._control(replace)
+        # Replace the row as it stands, a stopped one included (its receipts carry over); whatever loop holds
+        # the row when the write lands is the one replaced.
+        self.refresh()
+        self._control(replace, same_loop=False)
         return self._state
 
     def pause(self, reason: str = "user-paused") -> Optional[LoopState]:
@@ -712,6 +725,7 @@ class LoopManager:
             s.settled_corrections = [*s.settled_corrections, tombstone][-CORRECTION_TOMBSTONES:]
         s.correction = {**fence, "intent_id": intent_id, "text": text, "text_sha256": _text_digest(text),
                         "loop_revision": loop_revision, "state": "pending", "reason": "", "queued_at": time.time()}
+        s.corrections_queued += 1  # every revision observed before this intent is stale from here on
         if not self._save_claimed():
             raise LoopCorrectionRefusal("loop_changed")
         return dict(s.correction)
