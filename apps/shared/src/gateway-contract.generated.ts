@@ -5900,10 +5900,6 @@ export interface StoredTranscriptRow {
   truncated?: boolean | null
   [key: string]: unknown
 }
-export interface CanonicalSessionParams {
-  profile?: string | null
-  session_id: string
-}
 /** One read generation of a canonical local receipt, its current segment and persisted controls. This snapshot grants no input/control authority. Revision and generation belong to the logical session; archive/hidden/end flags and controls belong to ``resolved_id``. */
 export interface SessionInspection {
   session_id: string
@@ -5920,6 +5916,19 @@ export interface SessionInspection {
   ended_at: number | null
   in_memory: boolean
   control: SessionControlSnapshot
+}
+/** Receipt identity and visibility of the uniquely resolved physical segment, without controls. */
+export interface SessionInspectionMetadata {
+  session_id: string
+  profile_id: string
+  instance_id: string
+  authority_epoch: number
+  revision: number
+  execution_generation: number
+  resolved_id: string
+  lineage: string[]
+  archived: boolean
+  hidden: boolean
 }
 /** Open: the plugin's handler owns every other key. ``session_id`` names the session the call acts in and passes that session's authorization first. */
 export interface PluginRpcParams {
@@ -7634,6 +7643,8 @@ export interface CanonicalRpcMethods {
   'session.info': { params: CanonicalSessionInfoParams; result: CanonicalSessionInfo }
   /** Atomic read-only identity, lineage, visibility flags and persisted controls of an exact receipt-backed local session, including a closed or retired one. Never restores a route, adopts compression, subscribes a viewer or changes input ownership. Other session kinds or invalid receipts refuse. Discover with session-inspect-v1. */
   'session.inspect': { params: CanonicalSessionParams; result: SessionInspection }
+  /** Read only receipt identity, lineage and visibility of an exact local session. Ambiguous compression refuses. No control or conversation content is loaded, no route is restored, and no input ownership changes. Discover with session-inspect-metadata-v1. */
+  'session.inspect.metadata': { params: CanonicalSessionParams; result: SessionInspectionMetadata }
   'session.interrupt': { params: CanonicalInterruptParams; result: CanonicalSessionHandle }
   'session.list': { params: CanonicalListParams; result: CanonicalListResult }
   /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import). */
@@ -7706,6 +7717,7 @@ export const CANONICAL_RPC_METHODS = [
   'session.export',
   'session.info',
   'session.inspect',
+  'session.inspect.metadata',
   'session.interrupt',
   'session.list',
   'session.mutate',

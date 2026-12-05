@@ -321,8 +321,12 @@ class SessionBindingRepository(Protocol):
         """Whether ``adopt_untracked_compression`` would adopt steps for this receipt."""
         ...
 
-    def restorable(self, receipt: SessionBinding) -> SessionBinding:
-        """The passed receipt as a restore would commit it, in one read that writes nothing: the compression steps ``adopt_untracked_compression`` would adopt appended to its lineage and its target moved to the last (the receipt unchanged when there are none), then validated as ``validate_lineage`` does, refusing as it does."""
+    def restorable(self, receipt: SessionBinding, *, require_unambiguous: bool = False) -> SessionBinding:
+        """The passed receipt as a restore would commit it, in one read that writes nothing.
+
+        With ``require_unambiguous``, refuse multiple plausible compression children instead of
+        applying the picker's ordering to select one for an exclusion proof.
+        """
         ...
 
     def authorize_history(self, *, session_id: SessionId, profile_id: str, subject: str, may_create: bool, native_transport: bool | None = None, owner: OwnerRule | None) -> bool:

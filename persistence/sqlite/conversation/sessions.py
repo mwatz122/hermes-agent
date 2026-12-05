@@ -1012,6 +1012,17 @@ class SQLiteSessionRepository:
             row = get_session_rich_row(holder, session_id, compact_rows=compact_rows)
         return _list_entry(holder, row, compact=compact_rows) if row else None
 
+    def visibility_flags(self, session_id: SessionId) -> Optional[tuple[bool, bool]]:
+        holder = self._store.holder()
+        with refusals(holder, session_id):
+            row = holder._read_one("SELECT archived, hidden FROM sessions WHERE id = ?", (session_id,))
+        if row is None:
+            return None
+        archived, hidden = row
+        if any(type(value) is not int or value not in (0, 1) for value in (archived, hidden)):
+            raise AuthorityRefusal("storage_unavailable")
+        return bool(archived), bool(hidden)
+
     def search_by_id(
         self,
         text: str,
