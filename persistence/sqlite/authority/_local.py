@@ -308,14 +308,14 @@ def with_adopted_compression(receipt, children):
                 lineage=[*receipt.get('lineage', [receipt['session_id']]), *children])
 
 
-def restorable(holder, receipt):
+def restorable(holder, receipt, *, require_unambiguous=False):
     """*receipt* as a restore would commit it (any adoptable compression adopted), validated, in one read."""
     from ..conversation._store.local_lineage import validate_local_lineage
     with holder._read_ctx() as conn:
         adoptable = adoptable_compression(conn, receipt)
         if adoptable is not None:
             receipt = with_adopted_compression(receipt, adoptable[0])
-        validate_local_lineage(conn, receipt)
+        validate_local_lineage(conn, receipt, require_unambiguous=require_unambiguous)
     return receipt
 
 

@@ -1284,6 +1284,10 @@ class SessionRepository(Protocol):
         """The picker columns of one row."""
         ...
 
+    def visibility_flags(self, session_id: SessionId) -> Optional[tuple[bool, bool]]:
+        """An exact physical row's committed (archived, hidden) flags, without picker or content columns."""
+        ...
+
     def summary(self, session_id: SessionId, *, compact_rows: bool = False) -> Optional[SessionListEntry]:
         """One row with the listing facets, unprojected."""
         ...

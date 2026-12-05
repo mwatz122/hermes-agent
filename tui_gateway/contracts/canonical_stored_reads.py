@@ -110,3 +110,24 @@ canonical_method('session.inspect', params=CanonicalSessionParams, result=Sessio
                      "exact receipt-backed local session, including a closed or retired one. Never "
                      "restores a route, adopts compression, subscribes a viewer or changes input ownership. "
                      "Other session kinds or invalid receipts refuse. Discover with session-inspect-v1.")
+
+
+class SessionInspectionMetadata(Result):
+    """Receipt identity and visibility of the uniquely resolved physical segment, without controls."""
+
+    session_id: str
+    profile_id: str
+    instance_id: str
+    authority_epoch: int
+    revision: int
+    execution_generation: int
+    resolved_id: str
+    lineage: list[str]
+    archived: bool
+    hidden: bool
+
+
+canonical_method('session.inspect.metadata', params=CanonicalSessionParams, result=SessionInspectionMetadata,
+                 doc="Read only receipt identity, lineage and visibility of an exact local session. "
+                     "Ambiguous compression refuses. No control or conversation content is loaded, "
+                     "no route is restored, and no input ownership changes. Discover with session-inspect-metadata-v1.")
