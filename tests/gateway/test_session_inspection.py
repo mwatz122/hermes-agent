@@ -53,10 +53,12 @@ def metadata_batch_owner(request, tmp_path, monkeypatch):
     authority, connection = _unrecovered_owner(home, 'metadata-batch')
     with contextlib.ExitStack() as cleanup:
         cleanup.callback(authority.runner.session_store.close_all_db_handles)
-        if request.param == 'in_memory':
-            backend = cleanup.enter_context(registered_backend_factory(request.param)())
+        if request.param in {'in_memory', 'in_memory_cold'}:
+            backend = cleanup.enter_context(registered_backend_factory('in_memory')())
             authority.persistence = backend.open(ProfileScope(profile_dir=home, name='default'))
-            authority.epoch = authority.persistence.runtime.begin_epoch(instance_id=authority.instance_id)
+            # The cold owner presents a claimed epoch to an untouched reference scope.
+            if request.param == 'in_memory':
+                authority.epoch = authority.persistence.runtime.begin_epoch(instance_id=authority.instance_id)
         db = authority.persistence
 
         def reserve(request_id, actor=connection.actor):
@@ -83,6 +85,55 @@ def _dispatch_inline(connection, request, monkeypatch):
         with pytest.raises(StopIteration) as result:
             pending.send(None)
         return result.value.value
+
+
+@pytest.mark.parametrize('method', ['session.inspect.metadata', 'session.inspect.metadata.batch'])
+@pytest.mark.parametrize(('metadata_batch_owner', 'case'), [
+    ('in_memory_cold', 'cold'),
+    ('in_memory', 'stale-epoch'),
+    ('in_memory', 'missing-receipt'),
+    ('in_memory', 'missing-route'),
+    ('in_memory', 'owned'),
+], indirect=['metadata_batch_owner'])
+def test_reference_metadata_dispatch_leaves_committed_state_unchanged(metadata_batch_owner, monkeypatch, method, case):
+    from gateway.session_contract import SessionRef
+    from persistence.conversation.sessions import NewSession
+
+    authority, connection, db, reserve, _ = metadata_batch_owner
+    backend = db.backend
+    sid = 'ordinary'
+    if case == 'missing-receipt':
+        db.sessions.create(NewSession(session_id=sid, source='cli'))
+    elif case != 'cold':
+        sid = reserve('owned')
+        if case == 'stale-epoch':
+            db.runtime.begin_epoch(instance_id='successor')
+        else:
+            receipt = db.bindings.receipt(sid)
+            db.sessions.end(sid, 'compression')
+            db.sessions.create(NewSession(session_id='tip', source='cli', parent_session_id=sid,
+                                          session_key=receipt.route, chat_id=sid, user_id=receipt.principal_id))
+            db.sessions.set_archived('tip', True)
+            if case == 'missing-route':
+                db.scope_store(db.scope).pop('routing')
+
+    batch = method == 'session.inspect.metadata.batch'
+    request = _metadata_batch_request([sid]) if batch else _request(SessionRef(authority.profile_id, sid), method=method)
+    before = backend._stored_state()
+    with db.messages.read_snapshot() as consistent:
+        response = _dispatch_inline(connection, request, monkeypatch)
+        if case == 'owned':
+            projection = response['result']['projections'][0] if batch else response['result']
+            assert projection['lineage'] == [sid, 'tip'] and projection['archived'] is True
+        elif case == 'missing-receipt' and batch:
+            assert response['result']['projections'] == [None]
+        else:
+            expected = {'cold': 'stale_epoch', 'stale-epoch': 'stale_epoch',
+                        'missing-receipt': 'not_found', 'missing-route': 'storage_unavailable'}
+            assert response['error']['message'] == expected[case], response
+        assert backend._stored_state() == before
+        assert consistent()
+    assert not authority.sessions and not connection.subscriptions
 
 
 def test_metadata_batch_uses_one_snapshot_during_final_visibility_read(metadata_batch_owner, monkeypatch):

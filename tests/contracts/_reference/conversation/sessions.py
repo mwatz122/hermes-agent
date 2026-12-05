@@ -46,7 +46,7 @@ from persistence.conversation.sessions import (
 )
 from persistence.core.conventions import UNTRUSTED_INSTANT, RowVisibility, stored_instant
 
-from .._authority import authority_state
+from .._authority import _AUTHORITY_KEY, authority_state
 from ..backend import InMemoryBackend, register_repository
 from ..housekeeping.maintenance import newest_imported_timestamp
 from .transcript_store import _messages_namespace, advance_conversation_generation, newest_transcript_timestamp
@@ -648,11 +648,12 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         scope = self._backend.scope
         self._backend.backend.require_held(scope)
         self._backend.backend.require_unreplaced(scope)
-        store = self._backend.scope_store(scope)
+        store = self._backend.scope_store(scope, create=False)
         row = store.get("sessions", {}).get(session_id)
         if row is None:
             return None
-        runtime = authority_state(self._backend, scope).snapshot["sessions"].get(session_id) or {}
+        state = store.get(_AUTHORITY_KEY)
+        runtime = {} if state is None else state.snapshot["sessions"].get(session_id) or {}
         transcript = store.get("messages", {}).get("transcripts", {}).get(session_id)
         values = {
             "origin": copy.deepcopy(row["origin"]) if row["origin"] else None,
@@ -671,7 +672,7 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         scope = self._backend.scope
         self._backend.backend.require_held(scope)
         self._backend.backend.require_unreplaced(scope)
-        row = self._backend.scope_store(scope).get("sessions", {}).get(session_id)
+        row = self._backend.scope_store(scope, create=False).get("sessions", {}).get(session_id)
         if row is None:
             return None
         archived, hidden = row["archived"], row["hidden"]
