@@ -612,7 +612,17 @@ class GatewayGoalsMixin:
         # fire_tick()/complete_tick() are writes (BEGIN IMMEDIATE) taking the SessionDB writer lock; a slow
         # writer elsewhere holding it while the loop thread blocked froze the gateway until the watchdog
         # fired. The context-preserving executor keeps the profile HERMES_HOME override under multiplex.
-        wakeup = await self._run_in_executor_with_context(mgr.fire_tick)
+        from gateway.session_loop_correction import correction_pending, wake_correction_refusal
+
+        def fire():
+            # A queued correction binds to this wake's claim only while its session fence still holds (checked
+            # here, in the same executor hop as the claim; the drain re-checks it when the wake executes, which is
+            # when the text joins the turn); otherwise the tick fires without it and its receipt reads withdrawn.
+            if correction_pending(mgr.state):
+                return mgr.fire_fenced_tick(wake_correction_refusal(self, mgr.state))
+            return mgr.fire_tick()
+
+        wakeup = await self._run_in_executor_with_context(fire)
         if not wakeup:
             return
         # The claim token fire_tick wrote (one compare-and-set write with the claim) names the tick's turn:

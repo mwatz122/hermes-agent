@@ -374,6 +374,9 @@ async def execute_admission(authority, ref, row):
                     event.text = '\n'.join(part['text'] for part in prepared['content'] if part.get('type') == 'text')
                 event.allow_gateway_control = False
                 event.internal = True  # trust comes from the private binding and preclaim, never client JSON
+            if event.internal:
+                from gateway.session_loop_correction import inject_wake_correction
+                await inject_wake_correction(authority, ref, row, event)  # a /loop wake's queued correction
             response = await authority.runner._handle_message(event)
             result = captured.get('terminal_result', captured.get('result'))
             if result is None:

@@ -5127,6 +5127,25 @@ export interface SessionAutomationResult {
   value?: unknown | null
   error?: Record<string, string> | null
 }
+export interface SessionLoopCorrectionParams {
+  profile?: string | null
+  session_id: string
+  action: 'queue' | 'withdraw' | 'status'
+  intent_id?: string | null
+  text?: string | null
+  loop_revision?: string | null
+  execution_generation?: number | null
+}
+/** ``gateway/session_loop_correction.py``: the loop as it stands and, when ``intent_id`` names it, that correction's receipt. ``state``: pending -> delivering (bound to a wake's claim) -> consumed (that wake completed), withdrawn (no turn was handed it), or uncertain (a turn was handed it but the wake did not complete), with ``reason``. A settled intent stays readable after later ones. */
+export interface SessionLoopCorrectionResult {
+  loop_status: string | null
+  loop_revision: string | null
+  awaiting_response: boolean
+  intent_id?: string | null
+  state?: 'pending' | 'delivering' | 'consumed' | 'withdrawn' | 'uncertain' | null
+  reason?: string | null
+  tick?: number | null
+}
 export interface SessionDetachParams {
   session_id: string
   subscription_id: string
@@ -7387,6 +7406,8 @@ export interface CanonicalRpcMethods {
   'session.info': { params: CanonicalSessionInfoParams; result: CanonicalSessionInfo }
   'session.interrupt': { params: CanonicalControlParams; result: CanonicalSessionHandle }
   'session.list': { params: CanonicalListParams; result: CanonicalListResult }
+  /** Queue, withdraw or read a correction for the next wake of the session's active interval /loop. The correction is fenced to the session's profile and id, the loop revision and the idle execution generation; it is delivered inside that wake's own prompt (never as a turn of its own) only when the session is still idle at that generation with nothing queued, else withdrawn. It grants no permission and clears no hold. Refusals: invalid_params, profile_mismatch, permission_denied, not_found, unsupported_session (cron or managed worker), viewer_driven, session_busy, session_unknown, input_pending, generation_mismatch, loop_inactive, unsupported_loop, loop_revision_mismatch, loop_busy, correction_pending, correction_delivering, intent_conflict, loop_changed. */
+  'session.loop_correction': { params: SessionLoopCorrectionParams; result: SessionLoopCorrectionResult }
   /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import). */
   'session.mutate': { params: SessionMutateParams; result: SessionMutateResult }
   /** Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners. */
@@ -7454,6 +7475,7 @@ export const CANONICAL_RPC_METHODS = [
   'session.info',
   'session.interrupt',
   'session.list',
+  'session.loop_correction',
   'session.mutate',
   'session.prune',
   'session.redirect',

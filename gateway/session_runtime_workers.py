@@ -136,6 +136,15 @@ def track_mutation(authority, operation):
     return task
 
 
+def admission_order(authority) -> asyncio.Lock:
+    """The lock ``ordered`` writes (every admission) commit under, in call order: while it is held no input
+    commits, and one already committing finishes first."""
+    order = getattr(authority, '_ordered_writes', None)
+    if order is None:
+        order = authority._ordered_writes = asyncio.Lock()
+    return order
+
+
 async def tracked_write(authority, write, then=None, *, ordered=False, after=None):
     """Run a synchronous ledger write (``write()``) in a worker thread, off the owner loop.
 
@@ -151,9 +160,7 @@ async def tracked_write(authority, write, then=None, *, ordered=False, after=Non
     waiter before any drain it scheduled can claim, settle or pause that admission. A caller
     cancelled while the commit is in flight hands ``after`` to the commit's completion instead,
     so a committed row is never stranded without a drain."""
-    order = getattr(authority, '_ordered_writes', None)
-    if ordered and order is None:
-        order = authority._ordered_writes = asyncio.Lock()
+    order = admission_order(authority) if ordered else None
 
     async def run():
         if ordered:
