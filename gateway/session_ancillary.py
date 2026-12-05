@@ -134,7 +134,10 @@ def _inspect_local(authority, actor, ref, live, epoch, metadata_only=False):
         store.sessions.metadata(ref.session_id)
         if not consistent():
             raise AuthorityRefusal('storage_unavailable')
-        return projection
+    # As in the batch read, a pinned snapshot can hide a durable authority takeover.
+    if metadata_only and store.runtime.current_epoch() != epoch:
+        raise AuthorityRefusal('stale_epoch')
+    return projection
 
 
 def _inspection_projection(authority, actor, store, sid, live, epoch, *, metadata_only):
