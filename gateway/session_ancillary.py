@@ -68,10 +68,12 @@ def _inspect_local(authority, actor, ref, live, epoch, metadata_only=False):
     with lock, store.messages.read_snapshot() as consistent:
         if store.runtime.current_epoch() != epoch:
             raise AuthorityRefusal('stale_epoch')
+        # Metadata authorizes from the projected receipt before interpreting any row data.
+        resolved = _inspection_receipt(authority, actor, ref, live, metadata_only=True) if metadata_only else None
         root = store.sessions.metadata(ref.session_id)
         if root is None:
             raise AuthorityRefusal('not_found')
-        receipt, target = _inspection_receipt(authority, actor, ref, live, metadata_only=metadata_only)
+        receipt, target = resolved or _inspection_receipt(authority, actor, ref, live)
         identity = {'session_id': ref.session_id, 'profile_id': authority.profile_id,
                     'instance_id': authority.instance_id, 'authority_epoch': epoch,
                     'revision': root.runtime_revision, 'execution_generation': root.runtime_generation,
@@ -102,12 +104,15 @@ def _inspect_local(authority, actor, ref, live, epoch, metadata_only=False):
 
 def _inspection_receipt(authority, actor, ref, live, *, metadata_only=False):
     from gateway.owner_identity import same_owner
-    from gateway.session_local_recovery import restorable_receipt
+    from gateway.session_local_recovery import metadata_receipt, restorable_receipt
     from gateway.session_persistence import authority_persistence
     try:
-        receipt, entry = restorable_receipt(authority, ref.session_id, require_unambiguous=metadata_only)
-        if not same_owner(receipt['principal_id'], actor.subject) and 'session:operator' not in actor.capabilities:
-            raise AuthorityRefusal('permission_denied')
+        if metadata_only:
+            receipt, entry = metadata_receipt(authority, ref.session_id, actor)
+        else:
+            receipt, entry = restorable_receipt(authority, ref.session_id)
+            if not same_owner(receipt['principal_id'], actor.subject) and 'session:operator' not in actor.capabilities:
+                raise AuthorityRefusal('permission_denied')
         if live is not None and (live.source is None or live.route != receipt['route']
                                  or live.source.to_dict() != entry.origin.to_dict()):
             raise AuthorityRefusal('stale_generation')

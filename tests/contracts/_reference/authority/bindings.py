@@ -336,6 +336,19 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
             raise AuthorityRefusal("storage_unavailable")
         return _to_binding(stored)
 
+    def receipt_identity(self, session_id: SessionId) -> Mapping[str, JsonValue]:
+        meta, sessions = self._committed()
+        if session_id not in sessions:
+            raise AuthorityRefusal("not_found")
+        stored = meta.get(RECEIPT_PREFIX + str(session_id))
+        try:
+            value = decode(stored)
+            if not isinstance(value, dict):
+                raise ValueError("invalid receipt")
+        except (TypeError, ValueError) as exc:
+            raise AuthorityRefusal("storage_unavailable") from exc
+        return {key: field for key, field in value.items() if key != "policy"}
+
     def local_session_ids(self) -> list[SessionId]:
         return [SessionId(key[len(RECEIPT_PREFIX):]) for key in self._committed()[0] if isinstance(key, str) and key.startswith(RECEIPT_PREFIX)]
 

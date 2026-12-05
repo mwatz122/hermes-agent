@@ -125,12 +125,19 @@ def release_handed_off_receipts(holder, *, epoch, lanes):
     return holder._execute_write(write)
 
 
-def local_receipt(holder, session_id):
+def local_receipt(holder, session_id, *, include_policy=True):
     from ..conversation._store.local import POLICY_PREFIX
+    key = POLICY_PREFIX + session_id
     with holder._read_ctx() as conn:
-        row = conn.execute('SELECT value FROM state_meta WHERE key=?', (POLICY_PREFIX + session_id,)).fetchone()
+        if include_policy:
+            row = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
+        else:
+            # Decide absence without decoding the addressed row or returning its private policy.
+            row = conn.execute("""SELECT json_remove(state_meta.value, '$.policy')
+                                  FROM sessions LEFT JOIN state_meta ON state_meta.key=?
+                                  WHERE sessions.id=?""", (key, session_id)).fetchone()
     if row is None:
-        raise AuthorityRefusal('storage_unavailable')
+        raise AuthorityRefusal('storage_unavailable' if include_policy else 'not_found')
     try:
         value = json.loads(row[0])
         if not isinstance(value, dict):
