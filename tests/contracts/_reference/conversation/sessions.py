@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from typing import Any, Mapping, Optional
 
 from persistence import (
+    AuthorityRefusal,
     JsonValue,
     PermanentStoreError,
     ProfileScope,
@@ -229,13 +230,13 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         store = self._backend.scope_store(scope)
         runtime = authority_state(self._backend, scope).snapshot["sessions"].get(session_id) or {}
         handoff = store.get("handoffs", {}).get(session_id) or {}
-        messages = _messages_namespace(self._backend, scope)
-        transcript = messages["transcripts"].get(session_id)
+        messages = store.get("messages", {})
+        transcript = messages.get("transcripts", {}).get(session_id)
         message_count, tool_call_count = transcript.counters() if transcript is not None else (0, 0)
         status = handoff.get("status")
         return {
             **_usage_columns(store.get("usage", {}).get("sessions", {}).get(session_id)),
-            **_cooldown_columns(messages["cooldowns"].get(session_id)),
+            **_cooldown_columns(messages.get("cooldowns", {}).get(session_id)),
             "runtime_revision": int(runtime.get("revision", 0)),
             "runtime_generation": int(runtime.get("generation", 0)),
             "handoff_state": getattr(status, "value", status),
@@ -636,9 +637,39 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         return None if row is None else self._record(scope, row)
 
     def metadata(self, session_id: SessionId) -> Optional[SessionMetadata]:
-        row = self.get(session_id)
-        return None if row is None else SessionMetadata(**{
-            field.name: getattr(row, field.name) for field in fields(SessionMetadata)})
+        scope = self._backend.scope
+        self._backend.backend.require_held(scope)
+        self._backend.backend.require_unreplaced(scope)
+        store = self._backend.scope_store(scope)
+        row = store.get("sessions", {}).get(session_id)
+        if row is None:
+            return None
+        runtime = authority_state(self._backend, scope).snapshot["sessions"].get(session_id) or {}
+        transcript = store.get("messages", {}).get("transcripts", {}).get(session_id)
+        values = {
+            "origin": copy.deepcopy(row["origin"]) if row["origin"] else None,
+            "started_at": epoch(stored_instant(row["started_at"], session_id=session_id, field="started_at")
+                                or UNTRUSTED_INSTANT),
+            "ended_at": _instant(row, "ended_at"),
+            "message_count": 0 if transcript is None else len(transcript.active()) + transcript.counter_skew_messages,
+            "pinned": bool(row["pinned"]),
+            "runtime_revision": int(runtime.get("revision", 0)),
+            "runtime_generation": int(runtime.get("generation", 0)),
+        }
+        return SessionMetadata(**{field.name: values[field.name] if field.name in values else row.get(field.name)
+                                   for field in fields(SessionMetadata)})
+
+    def visibility_flags(self, session_id: SessionId) -> Optional[tuple[bool, bool]]:
+        scope = self._backend.scope
+        self._backend.backend.require_held(scope)
+        self._backend.backend.require_unreplaced(scope)
+        row = self._backend.scope_store(scope).get("sessions", {}).get(session_id)
+        if row is None:
+            return None
+        archived, hidden = row["archived"], row["hidden"]
+        if any(type(flag) not in (bool, int) or flag not in (0, 1) for flag in (archived, hidden)):
+            raise AuthorityRefusal("storage_unavailable")
+        return bool(archived), bool(hidden)
 
     def records_created_surface(self) -> bool:
         return True

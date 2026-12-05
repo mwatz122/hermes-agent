@@ -137,7 +137,7 @@ def _promote_legacy_local_route(receipt, source, route):
     return True
 
 
-def _checked_entry(authority, receipt, source, route):
+def _checked_entry(authority, receipt, source, route, *, store=None):
     """*receipt*'s entry, once its route, origin and stored identity are this authority's."""
     if receipt['route'] != route and not _promote_legacy_local_route(receipt, source, route):
         raise ValueError('route mismatch')
@@ -150,7 +150,9 @@ def _checked_entry(authority, receipt, source, route):
     if (entry.session_key != route
             or entry.origin.to_dict() != source.to_dict()):
         raise ValueError('entry mismatch')
-    row = authority_persistence(authority).sessions.metadata(entry.session_id)
+    if store is None:
+        store = authority_persistence(authority)
+    row = store.sessions.metadata(entry.session_id)
     if row is None or (row.session_key, row.chat_id, row.user_id) != (route, source.chat_id, source.user_id):
         raise ValueError('stored identity mismatch')
     return entry
@@ -166,14 +168,14 @@ def owned_receipt(authority, sid):
     return _owned_receipt(authority, sid, _stored_receipt(authority, sid))
 
 
-def _owned_receipt(authority, sid, receipt):
+def _owned_receipt(authority, sid, receipt, *, store=None):
     chat_id = (receipt['legacy_session_id'] if 'legacy_session_id' in receipt else
                local_session_id(receipt['profile_id'], receipt['principal_id'], receipt['request_id']))
     if receipt['session_id'] != sid or sid != chat_id:
         raise ValueError('identity mismatch')
     source = local_source(authority, chat_id, receipt['principal_id'])
     route = authority.runner.session_store._generate_session_key(source)
-    return receipt, source, route, _checked_entry(authority, receipt, source, route)
+    return receipt, source, route, _checked_entry(authority, receipt, source, route, store=store)
 
 
 def restorable_receipt(authority, sid):
@@ -187,10 +189,10 @@ def restorable_receipt(authority, sid):
     return _restorable_target(authority, owned)
 
 
-def metadata_receipt(authority, sid, actor):
+def metadata_receipt(authority, sid, actor, *, store):
     """Authorize from the receipt's principal before interpreting its route or lineage."""
     from gateway.owner_identity import same_owner
-    receipt = dict(authority_persistence(authority).bindings.receipt_identity(sid))
+    receipt = dict(store.bindings.receipt_identity(sid))
     principal = receipt['principal_id']
     if not isinstance(principal, str) or not principal:
         raise AuthorityRefusal('storage_unavailable')
@@ -199,21 +201,23 @@ def metadata_receipt(authority, sid, actor):
     lineage = receipt.setdefault('lineage', [sid])
     if not isinstance(lineage, list) or not lineage or any(not isinstance(s, str) or not s for s in lineage):
         raise AuthorityRefusal('storage_unavailable')
-    return _restorable_target(authority, _owned_receipt(authority, sid, receipt), require_unambiguous=True)
+    owned = _owned_receipt(authority, sid, receipt, store=store)
+    return _restorable_target(authority, owned, require_unambiguous=True, store=store)
 
 
-def _restorable_target(authority, owned, *, require_unambiguous=False):
+def _restorable_target(authority, owned, *, require_unambiguous=False, store=None):
     from gateway.session_local_adoption import _binding
     receipt, source, route, entry = owned
     # The lineage resolver takes a binding but does not use launch policy.
     binding = _binding({**receipt, 'policy': {}} if require_unambiguous else receipt)
-    judged = authority_persistence(authority).bindings.restorable(binding,
-                                                                 require_unambiguous=require_unambiguous)
+    if store is None:
+        store = authority_persistence(authority)
+    judged = store.bindings.restorable(binding, require_unambiguous=require_unambiguous)
     if judged.current_target == receipt['entry']['session_id']:
         return receipt, entry
     receipt = dict(receipt, entry=dict(judged.entry), lineage=list(judged.lineage))
     # Outside the read: _checked_entry reads the stored row itself.
-    return receipt, _checked_entry(authority, receipt, source, route)
+    return receipt, _checked_entry(authority, receipt, source, route, store=store)
 
 
 def _stray_route_target(authority, receipt, session_id):
