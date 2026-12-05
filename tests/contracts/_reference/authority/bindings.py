@@ -262,6 +262,13 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
         sessions: dict[str, Any] = self._backend.scope_store(self._backend.scope).setdefault("sessions", {})
         return self._state().snapshot["meta"], sessions
 
+    def _existing_view(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        """``(tables, meta)`` without initializing any state for an inspection."""
+        scope = self._backend.scope
+        tables = self._backend.scope_store(scope) if self._backend.scope_exists(scope) else {}
+        authority = tables.get("authority")
+        return tables, authority.snapshot["meta"] if authority is not None else {}
+
     def reserve(self, *, epoch: int, binding: NewSessionBinding, client_request: Mapping[str, JsonValue] | None = None, owner: OwnerRule | None) -> ReservedBinding:
         request: Mapping[str, Any] = client_request if client_request is not None else {}
         if client_request is None and binding.policy.get("client_env_json") is not None:
@@ -339,12 +346,12 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
     def receipt_identity(self, session_id: SessionId) -> Mapping[str, JsonValue]:
         self._backend.backend.require_held(self._backend.scope)
         self._backend.backend.require_unreplaced(self._backend.scope)
-        sessions = self._backend.scope_store(self._backend.scope).get("sessions", {})
-        if session_id not in sessions:
+        _, meta = self._existing_view()
+        key = RECEIPT_PREFIX + str(session_id)
+        if key not in meta:
             raise AuthorityRefusal("not_found")
-        stored = self._state().snapshot["meta"].get(RECEIPT_PREFIX + str(session_id))
         try:
-            value = decode(stored)
+            value = decode(meta[key])
             if not isinstance(value, dict):
                 raise ValueError("invalid receipt")
         except (TypeError, ValueError) as exc:
@@ -432,12 +439,12 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
     def restorable(self, receipt: SessionBinding, *, require_unambiguous: bool = False) -> SessionBinding:
         from .bindings_lineage import adoptable_compression, with_adopted_compression
 
-        meta, sessions = self._committed()
+        tables, meta = self._existing_view()
         judged = _receipt_of(receipt)
-        adoptable = adoptable_compression(self._backend, self._backend.scope, self._backend.scope_store(self._backend.scope), judged)
+        adoptable = adoptable_compression(self._backend, self._backend.scope, tables, judged)
         if adoptable is not None:
             judged = with_adopted_compression(judged, adoptable[0])
-        validate_local_lineage(self._backend, self._backend.scope, meta, sessions, judged,
+        validate_local_lineage(self._backend, self._backend.scope, meta, tables.get("sessions", {}), judged,
                                require_unambiguous=require_unambiguous)
         return _to_binding(judged)
 

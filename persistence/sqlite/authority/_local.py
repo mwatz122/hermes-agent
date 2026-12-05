@@ -132,10 +132,10 @@ def local_receipt(holder, session_id, *, include_policy=True):
         if include_policy:
             row = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
         else:
-            # Decide absence without decoding the addressed row or returning its private policy.
-            row = conn.execute("""SELECT json_remove(state_meta.value, '$.policy')
-                                  FROM sessions LEFT JOIN state_meta ON state_meta.key=?
-                                  WHERE sessions.id=?""", (key, session_id)).fetchone()
+            # Address only the receipt. Until its principal is authorized, the
+            # existence of a corresponding session row is not observable.
+            row = conn.execute("SELECT json_remove(value, '$.policy') FROM state_meta WHERE key=?",
+                               (key,)).fetchone()
     if row is None:
         raise AuthorityRefusal('storage_unavailable' if include_policy else 'not_found')
     try:

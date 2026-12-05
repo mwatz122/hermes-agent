@@ -14,6 +14,7 @@ import pytest
 from persistence import AuthorityRefusal, FenceStale, SessionId, StaleFenceKind, TurnLeaseLost
 from persistence.authority.bindings import NewSessionBinding, local_session_id
 from persistence.conversation.sessions import NewSession
+from tests.contracts._reference import open_reference_backend
 from tests.contracts._reference._authority import InjectedFailure, authority_state
 from tests.contracts._reference.authority.bindings import BETWEEN_ROUTE_AND_RECEIPT, BETWEEN_SESSION_AND_ROUTE
 from tests.contracts.conftest import require_capability, require_failpoints
@@ -76,7 +77,10 @@ def test_receipt_identity_visibility_and_strict_restorable(backend, scope_a):
     store.sessions.set_hidden(sid, True)
     assert store.sessions.visibility_flags(sid) == (True, True)
     assert store.sessions.visibility_flags("missing") is None
+    store.sessions.create(NewSession(session_id="ordinary", source="cli"))
     assert_refusal(lambda: store.bindings.receipt_identity("missing"), "not_found")
+    assert_refusal(lambda: store.bindings.receipt_identity("ordinary"), "not_found")
+    assert_refusal(lambda: store.bindings.receipt("ordinary"), "storage_unavailable")
     # The read-only legacy resolution still allows a compression-ended tip whose
     # successor has not been published. Metadata must not infer a visibility proof.
     store.sessions.end(sid, "compression")
@@ -89,6 +93,28 @@ def test_receipt_identity_visibility_and_strict_restorable(backend, scope_a):
             assert store.bindings.restorable(receipt, require_unambiguous=True).current_target == child_id
     assert store.bindings.restorable(receipt).current_target in ("compressed-once", "competing-child")
     assert_refusal(lambda: store.bindings.restorable(receipt, require_unambiguous=True), "storage_unavailable")
+
+
+@pytest.mark.parametrize("case", ["cold", "missing-route"])
+def test_reference_strict_restorable_refusal_leaves_committed_state_unchanged(scope_a, scope_b, case):
+    with open_reference_backend() as backend:
+        store = backend.open(scope_a)
+        donor = backend.open(scope_b) if case == "cold" else store
+        sid = local_session_id("default", "user-1", "req-1")
+        receipt = donor.bindings.reserve(epoch=begin(donor), binding=make_binding(sid), owner=None).binding
+        if case == "missing-route":
+            store.sessions.end(sid, "compression")
+            store.sessions.create(NewSession(session_id="child", source="cli", parent_session_id=sid,
+                                             session_key=receipt.route, chat_id=sid, user_id=receipt.principal_id))
+            # A legacy compaction with matching identity still cannot be resolved without its route.
+            backend.scope_store(scope_a).pop("routing")
+        before = backend._stored_state()
+        with store.messages.read_snapshot() as consistent:
+            assert_refusal(lambda: store.bindings.restorable(receipt, require_unambiguous=True), "storage_unavailable")
+            if case == "cold":
+                assert_refusal(lambda: store.bindings.receipt_identity(sid), "not_found")
+            assert backend._stored_state() == before
+            assert consistent()
 
 
 def _kwargs(binding: NewSessionBinding) -> dict:
