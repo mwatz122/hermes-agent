@@ -337,17 +337,19 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
         return _to_binding(stored)
 
     def receipt_identity(self, session_id: SessionId) -> Mapping[str, JsonValue]:
-        meta, sessions = self._committed()
+        self._backend.backend.require_held(self._backend.scope)
+        self._backend.backend.require_unreplaced(self._backend.scope)
+        sessions = self._backend.scope_store(self._backend.scope).get("sessions", {})
         if session_id not in sessions:
             raise AuthorityRefusal("not_found")
-        stored = meta.get(RECEIPT_PREFIX + str(session_id))
+        stored = self._state().snapshot["meta"].get(RECEIPT_PREFIX + str(session_id))
         try:
             value = decode(stored)
             if not isinstance(value, dict):
                 raise ValueError("invalid receipt")
         except (TypeError, ValueError) as exc:
             raise AuthorityRefusal("storage_unavailable") from exc
-        return {key: field for key, field in value.items() if key != "policy"}
+        return copy.deepcopy({key: field for key, field in value.items() if key != "policy"})
 
     def local_session_ids(self) -> list[SessionId]:
         return [SessionId(key[len(RECEIPT_PREFIX):]) for key in self._committed()[0] if isinstance(key, str) and key.startswith(RECEIPT_PREFIX)]
@@ -427,7 +429,7 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
         tables = self._backend.scope_store(self._backend.scope)
         return adoptable_compression(self._backend, self._backend.scope, tables, _receipt_of(receipt)) is not None
 
-    def restorable(self, receipt: SessionBinding) -> SessionBinding:
+    def restorable(self, receipt: SessionBinding, *, require_unambiguous: bool = False) -> SessionBinding:
         from .bindings_lineage import adoptable_compression, with_adopted_compression
 
         meta, sessions = self._committed()
@@ -435,7 +437,8 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
         adoptable = adoptable_compression(self._backend, self._backend.scope, self._backend.scope_store(self._backend.scope), judged)
         if adoptable is not None:
             judged = with_adopted_compression(judged, adoptable[0])
-        validate_local_lineage(self._backend, self._backend.scope, meta, sessions, judged)
+        validate_local_lineage(self._backend, self._backend.scope, meta, sessions, judged,
+                               require_unambiguous=require_unambiguous)
         return _to_binding(judged)
 
     def authorize_history(self, *, session_id: SessionId, profile_id: str, subject: str, may_create: bool, native_transport: bool | None = None,

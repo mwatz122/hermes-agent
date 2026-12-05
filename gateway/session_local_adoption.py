@@ -55,7 +55,8 @@ async def adopt_for_request(authority, ref, method):
     The dispatcher calls this before its handler. Keep the non-restoring read out of this
     path even for a missing live entry, an invalid receipt or a later authorization refusal.
     """
-    if (method not in {'session.inspect', 'session.inspect.metadata'} and isinstance(ref.session_id, str) and ref.session_id
+    if (method not in {'session.inspect', 'session.inspect.metadata', 'session.inspect.metadata.batch'}
+            and isinstance(ref.session_id, str) and ref.session_id
             and not getattr(authority, 'retiring', False)
             and ref.profile_id == getattr(authority, 'profile_id', None)
             and ref.session_id not in getattr(authority, 'sessions', {ref.session_id: None})):

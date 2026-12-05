@@ -29,6 +29,7 @@ def handlers(connection):
         'subagent.list': 'subagents', 'subagent.tail': 'tail',
     }.items()}, 'session.inspect': partial(inspect_session, connection),
         'session.inspect.metadata': partial(inspect_session, connection, metadata_only=True),
+        'session.inspect.metadata.batch': partial(inspect_metadata_batch, connection),
         'approval.pending': partial(approvals, connection),
         'approval.received': partial(approvals, connection, ack=True),
         'process.stop': partial(stop_processes, connection),
@@ -61,6 +62,65 @@ async def inspect_session(connection, ref, params, *, metadata_only=False):
     return result
 
 
+async def inspect_metadata_batch(connection, ref, params):
+    """Project exact local IDs on this authority without any per-session attach."""
+    from gateway.session_authorities import require_serving
+    from tui_gateway.contracts.canonical_stored_reads import METADATA_INSPECTION_ID_LENGTH, METADATA_INSPECTION_MAX_IDS
+    authority, actor = connection.authority, connection.actor
+    ids = params.get('session_ids')
+    if (set(params) - {'session_ids', 'profile'}
+            or (params.get('profile') is not None and not isinstance(params['profile'], str))
+            or type(ids) is not list or not 1 <= len(ids) <= METADATA_INSPECTION_MAX_IDS
+            or any(type(sid) is not str or not 1 <= len(sid) <= METADATA_INSPECTION_ID_LENGTH
+                   or sid.strip() != sid for sid in ids)
+            or len(set(ids)) != len(ids)):
+        raise AuthorityRefusal('invalid_params')
+    require_serving(authority)
+    if actor.profile_id != authority.profile_id or ref.profile_id != authority.profile_id:
+        raise AuthorityRefusal('profile_mismatch')
+    if 'session:read' not in actor.capabilities:
+        raise AuthorityRefusal('permission_denied')
+    targets = tuple((sid, authority.sessions.get(sid)) for sid in ids)
+    epoch, store = authority.epoch, authority.persistence
+    result = await asyncio.to_thread(_inspect_metadata_batch, authority, actor, store, targets, epoch)
+    require_serving(authority)
+    if (authority.epoch != epoch or authority.persistence is not store
+            or any(authority.sessions.get(sid) is not live for sid, live in targets)):
+        raise AuthorityRefusal('stale_generation')
+    return result
+
+
+def _inspect_metadata_batch(authority, actor, store, targets, epoch):
+    projections = []
+    witness = None
+    with store.messages.read_snapshot() as consistent:
+        if store.runtime.current_epoch() != epoch:
+            raise AuthorityRefusal('stale_epoch')
+        for sid, live in targets:
+            # Keep the per-live route check without holding multiple event stream locks.
+            with live.event_stream.lock if live is not None else contextlib.nullcontext():
+                try:
+                    proof = _inspection_projection(authority, actor, store, sid, live, epoch, metadata_only=True)
+                except AuthorityRefusal as exc:
+                    if exc.reason not in {'not_found', 'permission_denied', 'stale_generation'}:
+                        raise  # in particular storage_unavailable invalidates every slot
+                    proof = None
+                if proof is not None:
+                    witness = sid
+                projections.append(proof)
+        # The same committed-identity generation fence as the single read, after all targets.
+        # Only an authorized subject can be the witness. An all-null batch certifies nothing.
+        if witness is not None and store.sessions.metadata(witness) is None:
+            raise AuthorityRefusal('storage_unavailable')
+        if not consistent():
+            raise AuthorityRefusal('storage_unavailable')
+    # A new authority may acquire the store during a pinned snapshot of its predecessor.
+    if store.runtime.current_epoch() != epoch:
+        raise AuthorityRefusal('stale_epoch')
+    return {'profile_id': authority.profile_id, 'instance_id': authority.instance_id,
+            'authority_epoch': epoch, 'projections': projections}
+
+
 def _inspect_local(authority, actor, ref, live, epoch, metadata_only=False):
     from gateway.session_persistence import authority_persistence
     store = authority_persistence(authority)
@@ -68,55 +128,58 @@ def _inspect_local(authority, actor, ref, live, epoch, metadata_only=False):
     with lock, store.messages.read_snapshot() as consistent:
         if store.runtime.current_epoch() != epoch:
             raise AuthorityRefusal('stale_epoch')
-        # Metadata authorizes from the projected receipt before interpreting any row data.
-        resolved = _inspection_receipt(authority, actor, ref, live, metadata_only=True) if metadata_only else None
-        root = store.sessions.metadata(ref.session_id)
-        if root is None:
-            raise AuthorityRefusal('not_found')
-        receipt, target = resolved or _inspection_receipt(authority, actor, ref, live)
-        identity = {'session_id': ref.session_id, 'profile_id': authority.profile_id,
-                    'instance_id': authority.instance_id, 'authority_epoch': epoch,
-                    'revision': root.runtime_revision, 'execution_generation': root.runtime_generation,
-                    'resolved_id': target.session_id, 'lineage': receipt['lineage']}
-        if metadata_only:
-            if identity['lineage'][0] != ref.session_id:
-                raise AuthorityRefusal('storage_unavailable')
-            visibility = store.sessions.visibility_flags(target.session_id)
-            if visibility is None:
-                raise AuthorityRefusal('not_found')
-            archived, hidden = visibility
-            projection = {'archived': archived, 'hidden': hidden}
-        else:
-            # Controls follow the validated compression projection, not the receipt's stale tip.
-            control = control_snapshot_for_target(store, target.session_id)
-            visibility = store.sessions.list_row(target.session_id)
-            if visibility is None:
-                raise AuthorityRefusal('not_found')
-            projection = {'source': target.source, 'archived': visibility.archived, 'hidden': visibility.hidden,
-                          'ended_at': target.ended_at, 'in_memory': live is not None, 'control': control}
+        projection = _inspection_projection(authority, actor, store, ref.session_id, live, epoch,
+                                            metadata_only=metadata_only)
         # The pin vouches for transactional consistency, not that the database path still
         # names its inode. Fence the entire projection after its last read too.
         store.sessions.metadata(ref.session_id)
         if not consistent():
             raise AuthorityRefusal('storage_unavailable')
-        return {**identity, **projection}
+        return projection
 
 
-def _inspection_receipt(authority, actor, ref, live, *, metadata_only=False):
+def _inspection_projection(authority, actor, store, sid, live, epoch, *, metadata_only):
+    # Metadata authorizes from the projected receipt before interpreting any row data.
+    resolved = _inspection_receipt(authority, actor, store, sid, live, metadata_only=True) if metadata_only else None
+    root = store.sessions.metadata(sid)
+    if root is None:
+        raise AuthorityRefusal('not_found')
+    receipt, target = resolved or _inspection_receipt(authority, actor, store, sid, live)
+    identity = {'session_id': sid, 'profile_id': authority.profile_id,
+                'instance_id': authority.instance_id, 'authority_epoch': epoch,
+                'revision': root.runtime_revision, 'execution_generation': root.runtime_generation,
+                'resolved_id': target.session_id, 'lineage': receipt['lineage']}
+    if metadata_only:
+        if identity['lineage'][0] != sid:
+            raise AuthorityRefusal('storage_unavailable')
+        visibility = store.sessions.visibility_flags(target.session_id)
+        if visibility is None:
+            raise AuthorityRefusal('not_found')
+        archived, hidden = visibility
+        return {**identity, 'archived': archived, 'hidden': hidden}
+    # Controls follow the validated compression projection, not the receipt's stale tip.
+    control = control_snapshot_for_target(store, target.session_id)
+    visibility = store.sessions.list_row(target.session_id)
+    if visibility is None:
+        raise AuthorityRefusal('not_found')
+    return {**identity, 'source': target.source, 'archived': visibility.archived, 'hidden': visibility.hidden,
+            'ended_at': target.ended_at, 'in_memory': live is not None, 'control': control}
+
+
+def _inspection_receipt(authority, actor, store, sid, live, *, metadata_only=False):
     from gateway.owner_identity import same_owner
     from gateway.session_local_recovery import metadata_receipt, restorable_receipt
-    from gateway.session_persistence import authority_persistence
     try:
         if metadata_only:
-            receipt, entry = metadata_receipt(authority, ref.session_id, actor)
+            receipt, entry = metadata_receipt(authority, sid, actor, store=store)
         else:
-            receipt, entry = restorable_receipt(authority, ref.session_id)
+            receipt, entry = restorable_receipt(authority, sid)
             if not same_owner(receipt['principal_id'], actor.subject) and 'session:operator' not in actor.capabilities:
                 raise AuthorityRefusal('permission_denied')
         if live is not None and (live.source is None or live.route != receipt['route']
                                  or live.source.to_dict() != entry.origin.to_dict()):
             raise AuthorityRefusal('stale_generation')
-        target = authority_persistence(authority).sessions.metadata(entry.session_id)
+        target = store.sessions.metadata(entry.session_id)
         if target is None:
             raise AuthorityRefusal('not_found')
         return receipt, target

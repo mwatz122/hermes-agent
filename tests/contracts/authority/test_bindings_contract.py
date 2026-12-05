@@ -12,7 +12,7 @@ import json
 import pytest
 
 from persistence import AuthorityRefusal, FenceStale, SessionId, StaleFenceKind, TurnLeaseLost
-from persistence.authority.bindings import NewSessionBinding
+from persistence.authority.bindings import NewSessionBinding, local_session_id
 from persistence.conversation.sessions import NewSession
 from tests.contracts._reference._authority import InjectedFailure, authority_state
 from tests.contracts._reference.authority.bindings import BETWEEN_ROUTE_AND_RECEIPT, BETWEEN_SESSION_AND_ROUTE
@@ -59,6 +59,36 @@ def assert_refusal(call, reason: str) -> None:
     with pytest.raises(AuthorityRefusal) as caught:
         call()
     assert caught.value.reason == reason
+
+
+def test_receipt_identity_visibility_and_strict_restorable(backend, scope_a):
+    store = backend.open(scope_a)
+    sid = local_session_id("default", "user-1", "req-1")
+    original = make_binding(sid, policy={"private": "not part of identity"})
+    receipt = store.bindings.reserve(epoch=begin(store), binding=original, owner=None).binding
+    identity = store.bindings.receipt_identity(sid)
+    assert identity["session_id"] == sid and identity["principal_id"] == original.principal_id
+    assert "policy" not in identity
+    assert store.bindings.restorable(receipt) == receipt
+    assert store.bindings.restorable(receipt, require_unambiguous=True) == receipt
+    assert store.sessions.visibility_flags(sid) == (False, False)
+    store.sessions.set_archived(sid, True)
+    store.sessions.set_hidden(sid, True)
+    assert store.sessions.visibility_flags(sid) == (True, True)
+    assert store.sessions.visibility_flags("missing") is None
+    assert_refusal(lambda: store.bindings.receipt_identity("missing"), "not_found")
+    # The read-only legacy resolution still allows a compression-ended tip whose
+    # successor has not been published. Metadata must not infer a visibility proof.
+    store.sessions.end(sid, "compression")
+    assert store.bindings.restorable(receipt) == receipt
+    assert_refusal(lambda: store.bindings.restorable(receipt, require_unambiguous=True), "storage_unavailable")
+    for child_id in ("compressed-once", "competing-child"):
+        store.sessions.create(NewSession(session_id=child_id, source="local", parent_session_id=sid,
+                                         session_key=receipt.route, chat_id=sid, user_id=receipt.principal_id))
+        if child_id == "compressed-once":
+            assert store.bindings.restorable(receipt, require_unambiguous=True).current_target == child_id
+    assert store.bindings.restorable(receipt).current_target in ("compressed-once", "competing-child")
+    assert_refusal(lambda: store.bindings.restorable(receipt, require_unambiguous=True), "storage_unavailable")
 
 
 def _kwargs(binding: NewSessionBinding) -> dict:

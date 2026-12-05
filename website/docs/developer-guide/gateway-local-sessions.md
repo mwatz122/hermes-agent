@@ -116,6 +116,16 @@ continue the lineage, it refuses instead of using the picker's ranking. An owner
 only `session-inspect-v1` does not support this projection. Do not fall back to full inspection
 for a metadata-only read.
 
+For an atomic decision across multiple IDs, discover `session-inspect-metadata-batch-v1`
+and call `session.inspect.metadata.batch({session_ids})`. The batch takes 1–16 distinct exact
+IDs of at most 256 characters. It returns the owner profile, instance and epoch, plus one
+projection slot per requested ID in the original order. Missing, foreign or individually
+stale subjects get null slots, which give no visibility proof. Store errors, mixed read
+generations and authority drift refuse the entire batch. Each positive slot has the same
+strict receipt and lineage fields as a single metadata inspection, all read in one store
+snapshot. The snapshot is an observation, not a lock on future visibility. Older runtimes
+with only single-session metadata cannot supply this proof.
+
 ## Deliberate behavior change: shared operator access
 
 Verified operators of the same agent's gateway may attach to canonical local sessions
