@@ -28,8 +28,8 @@ def owner(tmp_path, monkeypatch):
     store.close_all_db_handles()
 
 
-def _request(ref, **params):
-    return {'id': 'inspect', 'method': 'session.inspect', 'params': {'session_id': ref.session_id, **params}}
+def _request(ref, *, method='session.inspect', **params):
+    return {'id': 'inspect', 'method': method, 'params': {'session_id': ref.session_id, **params}}
 
 
 def _no_writes(monkeypatch, db):
@@ -101,13 +101,81 @@ async def test_live_inspection_preserves_retirement_and_returns_current_generati
 
 
 @pytest.mark.asyncio
+async def test_metadata_inspection_reads_only_visibility_of_the_unadopted_tip(owner, monkeypatch):
+    from gateway import session_ancillary
+    from tests.gateway.test_local_receipt_untracked_compression import _compact_like_0_22_2
+
+    store, _, authority, connection, ref = owner
+    db = authority.persistence
+    receipt = db.bindings.receipt(ref.session_id)
+    _compact_like_0_22_2(db, ref.session_id, 'metadata-tip')
+    db.sessions.set_archived('metadata-tip', True)
+    db.state_meta.set('loop:metadata-tip', 'unreadable private control body')
+    live = authority.sessions.pop(ref.session_id)
+    authority.retired_local.add(ref.session_id)
+    authority.retired_routes[ref.session_id] = live.route
+    entries = dict(store._entries)
+    pending, _ = db.admissions.admit(epoch=authority.epoch, principal_id=connection.actor.subject,
+        session_id=ref.session_id, request_id='queued', payload={'text': 'private queued input'})
+    before = raw_holder(db)._conn.total_changes
+    _no_writes(monkeypatch, db)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('the metadata method must not construct controls or read picker rows')
+
+    monkeypatch.setattr(session_ancillary, 'control_snapshot_for_target', forbidden)
+    monkeypatch.setattr(type(db.sessions), 'list_row', forbidden)
+    caps = await connection.dispatch({'id': 'describe', 'method': 'runtime.describe'})
+    assert 'session-inspect-metadata-v1' in caps['result']['capabilities']
+    response = await connection.dispatch(_request(ref, method='session.inspect.metadata'))
+    row = db.sessions.metadata(ref.session_id)
+    assert response.get('result') == {
+        'session_id': ref.session_id, 'resolved_id': 'metadata-tip', 'lineage': [ref.session_id, 'metadata-tip'],
+        'archived': True, 'hidden': False, 'profile_id': authority.profile_id, 'instance_id': authority.instance_id,
+        'authority_epoch': authority.epoch, 'revision': row.runtime_revision,
+        'execution_generation': row.runtime_generation,
+    }, response
+    assert db.bindings.receipt(ref.session_id) == receipt and db.bindings.compression_adoptable(receipt)
+    assert raw_holder(db)._conn.total_changes == before and store._entries == entries
+    assert not authority.sessions and authority.retired_routes == {ref.session_id: live.route}
+    assert not connection.subscriptions and db.admissions.get(admission_id=pending.admission_id).status == 'queued'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['ambiguous', 'invalid-flag', 'corrupt-lineage-marker'])
+async def test_metadata_inspection_refuses_unqualified_physical_visibility(owner, monkeypatch, case):
+    from tests.gateway.test_local_receipt_untracked_compression import _compact_like_0_22_2
+
+    _, _, authority, connection, ref = owner
+    db = authority.persistence
+    authority.sessions.clear()
+    if case == 'ambiguous':
+        _compact_like_0_22_2(db, ref.session_id, 'one-candidate')
+        _compact_like_0_22_2(db, ref.session_id, 'another-candidate')
+        db.sessions.set_archived('another-candidate', True)
+    elif case == 'corrupt-lineage-marker':
+        _compact_like_0_22_2(db, ref.session_id, 'corrupt-tip')
+        db.sessions.set_archived('corrupt-tip', True)
+        raw_holder(db)._execute_write(lambda conn: conn.execute(
+            "UPDATE sessions SET model_config='invalid JSON' WHERE id='corrupt-tip'"))
+    else:
+        raw_holder(db)._execute_write(lambda conn: conn.execute(
+            'UPDATE sessions SET archived=2 WHERE id=?', (ref.session_id,)))
+    _no_writes(monkeypatch, db)
+    response = await connection.dispatch(_request(ref, method='session.inspect.metadata'))
+    assert response.get('error', {}).get('message') == 'storage_unavailable', response
+    assert not authority.sessions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('method', ['session.inspect', 'session.inspect.metadata'])
 @pytest.mark.parametrize('case,reason', [
     ('missing', 'not_found'), ('capability', 'permission_denied'), ('foreign_actor', 'permission_denied'),
     ('profile', 'profile_mismatch'), ('selector', 'profile_mismatch'), ('retired', 'runtime_retired'),
     ('epoch', 'stale_epoch'), ('route', 'storage_unavailable'), ('lineage', 'storage_unavailable'),
-    ('policy', 'storage_unavailable'), ('control', 'storage_unavailable'), ('params', 'invalid_params'),
+    ('policy', 'storage_unavailable'), ('params', 'invalid_params'),
 ])
-async def test_inspection_refuses_without_adoption_or_ownership_changes(owner, monkeypatch, case, reason):
+async def test_inspection_refuses_without_adoption_or_ownership_changes(owner, monkeypatch, case, reason, method):
     _, _, authority, connection, ref = owner
     db = authority.persistence
     params = {}
@@ -124,19 +192,29 @@ async def test_inspection_refuses_without_adoption_or_ownership_changes(owner, m
         'retired': lambda: setattr(authority, 'retired', True),
         'epoch': lambda: db.runtime.begin_epoch(instance_id='successor'),
         'route': corrupt_receipt, 'lineage': corrupt_receipt, 'policy': corrupt_receipt,
-        'control': lambda: db.state_meta.set('loop:' + ref.session_id, 'invalid JSON'),
         'params': lambda: params.update(adopt=False),
     }
     changes[case]()
     authority.sessions.clear()
     _no_writes(monkeypatch, db)
-    response = await connection.dispatch(_request(ref, **params))
+    response = await connection.dispatch(_request(ref, method=method, **params))
     assert response.get('error', {}).get('message') == reason, response
     assert authority.sessions == {}
 
 
 @pytest.mark.asyncio
-async def test_live_replacement_during_worker_read_refuses_original_generation(owner, monkeypatch):
+async def test_full_inspection_still_refuses_malformed_controls(owner, monkeypatch):
+    _, _, authority, connection, ref = owner
+    db = authority.persistence
+    db.state_meta.set('loop:' + ref.session_id, 'invalid JSON')
+    _no_writes(monkeypatch, db)
+    response = await connection.dispatch(_request(ref))
+    assert response.get('error', {}).get('message') == 'storage_unavailable', response
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('method', ['session.inspect', 'session.inspect.metadata'])
+async def test_live_replacement_during_worker_read_refuses_original_generation(owner, monkeypatch, method):
     from gateway import session_ancillary
     from gateway.session_authority import LiveSession
     _, _, authority, connection, ref = owner
@@ -147,7 +225,7 @@ async def test_live_replacement_during_worker_read_refuses_original_generation(o
         assert release.wait(10), 'test did not release inspection worker'
         return read(*args)
     monkeypatch.setattr(session_ancillary, '_inspect_local', held)
-    task = asyncio.create_task(connection.dispatch(_request(ref)))
+    task = asyncio.create_task(connection.dispatch(_request(ref, method=method)))
     try:
         assert await asyncio.to_thread(entered.wait, 10)
         old = authority.sessions[ref.session_id]

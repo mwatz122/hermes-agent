@@ -26,7 +26,9 @@ def handlers(connection):
     return {**{name: partial(read, connection, kind=kind) for name, kind in {
         'session.control.read': 'control', 'process.list': 'processes',
         'subagent.list': 'subagents', 'subagent.tail': 'tail',
-    }.items()}, 'session.inspect': partial(inspect_session, connection), 'approval.pending': partial(approvals, connection),
+    }.items()}, 'session.inspect': partial(inspect_session, connection),
+        'session.inspect.metadata': partial(inspect_session, connection, metadata_only=True),
+        'approval.pending': partial(approvals, connection),
         'approval.received': partial(approvals, connection, ack=True),
         'process.stop': partial(stop_processes, connection),
         'process.kill': partial(kill_process, connection), 'reload.mcp': partial(reload_mcp, connection),
@@ -36,7 +38,7 @@ def handlers(connection):
            for name in ('subagent.steer', 'subagent.interrupt')}}
 
 
-async def inspect_session(connection, ref, params):
+async def inspect_session(connection, ref, params, *, metadata_only=False):
     """Inspect a receipt-backed local identity without restoring its route or input ownership."""
     from gateway.session_authorities import require_serving
     authority, actor = connection.authority, connection.actor
@@ -49,7 +51,7 @@ async def inspect_session(connection, ref, params):
     if 'session:read' not in actor.capabilities:
         raise AuthorityRefusal('permission_denied')
     live, epoch = authority.sessions.get(ref.session_id), authority.epoch
-    result = await asyncio.to_thread(_inspect_local, authority, actor, ref, live, epoch)
+    result = await asyncio.to_thread(_inspect_local, authority, actor, ref, live, epoch, metadata_only)
     # Retirement/replacement can run while the worker reads: a prior live generation never
     # lends its identity to a replacement. A cold read never publishes or pins a LiveSession.
     require_serving(authority)
@@ -58,7 +60,7 @@ async def inspect_session(connection, ref, params):
     return result
 
 
-def _inspect_local(authority, actor, ref, live, epoch):
+def _inspect_local(authority, actor, ref, live, epoch, metadata_only=False):
     from gateway.session_persistence import authority_persistence
     store = authority_persistence(authority)
     lock = live.event_stream.lock if live is not None else contextlib.nullcontext()
@@ -68,32 +70,41 @@ def _inspect_local(authority, actor, ref, live, epoch):
         root = store.sessions.metadata(ref.session_id)
         if root is None:
             raise AuthorityRefusal('not_found')
-        receipt, target = _inspection_receipt(authority, actor, ref, live)
-        # Controls follow the read-only validated compression projection, never the stored
-        # receipt's stale tip and never another conversation now using its old route.
-        control = control_snapshot_for_target(store, target.session_id)
-        visibility = store.sessions.list_row(target.session_id)
-        if visibility is None:
-            raise AuthorityRefusal('not_found')
+        receipt, target = _inspection_receipt(authority, actor, ref, live, metadata_only=metadata_only)
+        identity = {'session_id': ref.session_id, 'profile_id': authority.profile_id,
+                    'instance_id': authority.instance_id, 'authority_epoch': epoch,
+                    'revision': root.runtime_revision, 'execution_generation': root.runtime_generation,
+                    'resolved_id': target.session_id, 'lineage': receipt['lineage']}
+        if metadata_only:
+            if identity['lineage'][0] != ref.session_id:
+                raise AuthorityRefusal('storage_unavailable')
+            visibility = store.sessions.visibility_flags(target.session_id)
+            if visibility is None:
+                raise AuthorityRefusal('not_found')
+            archived, hidden = visibility
+            projection = {'archived': archived, 'hidden': hidden}
+        else:
+            # Controls follow the validated compression projection, not the receipt's stale tip.
+            control = control_snapshot_for_target(store, target.session_id)
+            visibility = store.sessions.list_row(target.session_id)
+            if visibility is None:
+                raise AuthorityRefusal('not_found')
+            projection = {'source': target.source, 'archived': visibility.archived, 'hidden': visibility.hidden,
+                          'ended_at': target.ended_at, 'in_memory': live is not None, 'control': control}
         # The pin vouches for transactional consistency, not that the database path still
-        # names its inode. Fence the entire projection after controls and visibility too.
+        # names its inode. Fence the entire projection after its last read too.
         store.sessions.metadata(ref.session_id)
         if not consistent():
             raise AuthorityRefusal('storage_unavailable')
-        return {'session_id': ref.session_id, 'profile_id': authority.profile_id,
-                'instance_id': authority.instance_id, 'authority_epoch': epoch,
-                'revision': root.runtime_revision, 'execution_generation': root.runtime_generation,
-                'resolved_id': target.session_id, 'lineage': receipt['lineage'],
-                'source': target.source, 'archived': visibility.archived, 'hidden': visibility.hidden,
-                'ended_at': target.ended_at, 'in_memory': live is not None, 'control': control}
+        return {**identity, **projection}
 
 
-def _inspection_receipt(authority, actor, ref, live):
+def _inspection_receipt(authority, actor, ref, live, *, metadata_only=False):
     from gateway.owner_identity import same_owner
     from gateway.session_local_recovery import restorable_receipt
     from gateway.session_persistence import authority_persistence
     try:
-        receipt, entry = restorable_receipt(authority, ref.session_id)
+        receipt, entry = restorable_receipt(authority, ref.session_id, require_unambiguous=metadata_only)
         if not same_owner(receipt['principal_id'], actor.subject) and 'session:operator' not in actor.capabilities:
             raise AuthorityRefusal('permission_denied')
         if live is not None and (live.source is None or live.route != receipt['route']

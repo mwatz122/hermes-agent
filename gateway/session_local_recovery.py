@@ -173,7 +173,7 @@ def owned_receipt(authority, sid):
     return receipt, source, route, _checked_entry(authority, receipt, source, route)
 
 
-def restorable_receipt(authority, sid):
+def restorable_receipt(authority, sid, *, require_unambiguous=False):
     """*sid*'s receipt and entry once ``restore_local_session``'s checks on the stored receipt pass,
     judged read-only: ``owned_receipt`` plus the stored policy and lineage. A compression catch-up
     still to adopt is judged as the restore would commit it (``bindings.restorable``)."""
@@ -181,7 +181,8 @@ def restorable_receipt(authority, sid):
     from gateway.session_policy import restore_policy
     receipt, source, route, entry = owned_receipt(authority, sid)
     restore_policy(receipt['policy'])
-    judged = authority_persistence(authority).bindings.restorable(_binding(receipt))
+    judged = authority_persistence(authority).bindings.restorable(_binding(receipt),
+                                                                 require_unambiguous=require_unambiguous)
     if judged.current_target == receipt['entry']['session_id']:
         return receipt, entry
     receipt = dict(receipt, entry=dict(judged.entry), lineage=list(judged.lineage))

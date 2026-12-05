@@ -108,6 +108,14 @@ their own semantics and authorization; this observation is never a grant to act 
 An older runtime lacks this method: clients must retain that refusal instead of substituting
 `session.info` or `session.resume`, which can restore ownership and perform compression adoption.
 
+For visibility-only clients, discover `session-inspect-metadata-v1` and call
+`session.inspect.metadata({session_id})`. This separate verb uses the same owner, receipt and
+snapshot checks and returns only identity, generation, lineage, `archived` and `hidden`. It
+does not load goal, loop or heartbeat state. When more than one compression child could
+continue the lineage, it refuses instead of using the picker's ranking. An owner advertising
+only `session-inspect-v1` does not support this projection. Do not fall back to full inspection
+for a metadata-only read.
+
 ## Deliberate behavior change: shared operator access
 
 Verified operators of the same gateway profile may attach to canonical local sessions

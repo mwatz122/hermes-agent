@@ -127,9 +127,10 @@ class SQLiteSessionBindingRepository:
         with refused():
             return _local.compression_adoptable(self._store.holder(), _local.receipt_of(receipt))
 
-    def restorable(self, receipt: SessionBinding) -> SessionBinding:
+    def restorable(self, receipt: SessionBinding, *, require_unambiguous: bool = False) -> SessionBinding:
         with refused():
-            return _local.binding_record(_local.restorable(self._store.holder(), _local.receipt_of(receipt)))
+            return _local.binding_record(_local.restorable(self._store.holder(), _local.receipt_of(receipt),
+                                                          require_unambiguous=require_unambiguous))
 
     def authorize_history(self, *, session_id: SessionId, profile_id: str, subject: str, may_create: bool, native_transport: bool | None = None,
                           owner: OwnerRule | None) -> bool:
