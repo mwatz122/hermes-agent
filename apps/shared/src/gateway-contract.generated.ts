@@ -5136,7 +5136,7 @@ export interface SessionLoopCorrectionParams {
   loop_revision?: string | null
   execution_generation?: number | null
 }
-/** ``gateway/session_loop_correction.py``: the loop as it stands and, when ``intent_id`` names it, that correction's receipt. ``state``: pending -> delivering (bound to a wake's claim) -> consumed (that wake completed), or withdrawn / uncertain (the loop stopped mid-wake) with ``reason``. */
+/** ``gateway/session_loop_correction.py``: the loop as it stands and, when ``intent_id`` names it, that correction's receipt. ``state``: pending -> delivering (bound to a wake's claim) -> consumed (that wake completed), withdrawn (no turn was handed it), or uncertain (a turn was handed it but the wake did not complete), with ``reason``. A settled intent stays readable after later ones. */
 export interface SessionLoopCorrectionResult {
   loop_status: string | null
   loop_revision: string | null

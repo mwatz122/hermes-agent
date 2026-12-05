@@ -1,5 +1,7 @@
-"""A correction queued for a /loop's next wake rides inside that wake's own prompt and settles with the wake's
-claim: consumed when that wake completes, withdrawn or uncertain otherwise, never re-armed or re-delivered.
+"""A correction queued for a /loop's next wake binds to that wake's claim, is handed to the wake's own turn once
+(durably marked ``injected`` first) and settles with the claim: consumed when that wake completes, withdrawn when
+no turn was handed it, uncertain when one was but the wake never completed; never re-armed or re-delivered.
+Each step reads the row afresh (a new ``LoopManager``), as a restarted process would.
 
 Regression for agent-home #1041: an idle loop owner had no claim-fenced way to correct its next wake.
 """
@@ -42,19 +44,49 @@ def _due():
     return mgr
 
 
+def _claim():
+    return LoopManager(SID).state.queued_turn
+
+
 def test_the_next_fenced_wake_carries_the_correction_once_and_its_completion_consumes_it(home):
     assert _queue(_loop())["state"] == "pending"
 
     wake = LoopManager(SID).fire_fenced_tick(None)
-    assert "Recurring task: check CI" in wake and wake.endswith("use the staging URL")
-    assert "not a message from the user" in wake
+    assert "Recurring task: check CI" in wake and "staging" not in wake  # the admitted text never holds it
     state = LoopManager(SID).state
-    assert (state.correction["state"], state.correction["claim"]) == ("delivering", state.queued_turn)
+    assert (state.correction["state"], state.correction["claim"], state.correction["injected"]) == (
+        "delivering", state.queued_turn, False)
 
+    claim = _claim()
+    assert LoopManager(SID).inject_wake_correction("another-claim", None) is None
+    assert LoopManager(SID).inject_wake_correction(claim, None) == "use the staging URL"
+    assert LoopManager(SID).state.correction["injected"] is True  # durable before the turn reads it
     LoopManager(SID).complete_tick("checked")
     receipt = LoopManager(SID).correction_receipt("intent-1")
     assert (receipt["state"], receipt["reason"], receipt["tick"]) == ("consumed", "wake_completed", 1)
-    assert "staging" not in _due().fire_fenced_tick(None)  # never delivered twice
+    assert _due().fire_fenced_tick(None) and LoopManager(SID).inject_wake_correction(_claim(), None) is None
+
+
+def test_a_wake_executed_again_after_a_crash_is_never_handed_the_correction_twice(home):
+    """Restart after the turn was handed the correction (during or after execution, before completion)."""
+    _queue(_loop())
+    LoopManager(SID).fire_fenced_tick(None)
+    claim = _claim()
+    assert LoopManager(SID).inject_wake_correction(claim, None)
+    # The process died; recovery executes the same admitted wake again.
+    assert LoopManager(SID).inject_wake_correction(claim, None) is None
+    receipt = LoopManager(SID).correction_receipt("intent-1")
+    assert (receipt["state"], receipt["reason"]) == ("uncertain", "wake_reexecuted")
+
+
+def test_the_execution_fence_withdraws_a_bound_correction_no_turn_was_handed(home):
+    _queue(_loop())
+    LoopManager(SID).fire_fenced_tick(None)
+    assert LoopManager(SID).inject_wake_correction(_claim(), "generation_mismatch") is None
+    receipt = LoopManager(SID).correction_receipt("intent-1")
+    assert (receipt["state"], receipt["reason"]) == ("withdrawn", "generation_mismatch")
+    LoopManager(SID).complete_tick("checked")  # the wake itself still runs and completes
+    assert LoopManager(SID).correction_receipt("intent-1")["state"] == "withdrawn"
 
 
 @pytest.mark.parametrize("fire, reason", [
@@ -69,20 +101,33 @@ def test_a_wake_whose_fence_failed_fires_without_the_correction(home, fire, reas
     assert (receipt["state"], receipt["reason"]) == ("withdrawn", reason)
 
 
-@pytest.mark.parametrize("fired, act, outcome, reason", [
-    (False, lambda mgr: mgr.pause(), "withdrawn", "loop_paused"),
-    (False, lambda mgr: mgr.clear(), "withdrawn", "loop_stopped"),
-    (False, lambda mgr: dispatch_loop_command(mgr, "5m another task", route=ROUTE), "withdrawn", "loop_replaced"),
-    (True, lambda mgr: mgr.abandon_tick(), "withdrawn", "wake_not_run"),
-    # A wake may already have carried it: its completion will never be recorded.
-    (True, lambda mgr: mgr.clear(), "uncertain", "loop_stopped"),
-    (True, lambda mgr: mgr.pause(), "uncertain", "loop_paused"),
+def _replace(mgr):
+    dispatch_loop_command(mgr, "5m another task", route=ROUTE)
+
+
+@pytest.mark.parametrize("stage, act, outcome, reason", [
+    ("queued", lambda mgr: mgr.pause(), "withdrawn", "loop_paused"),
+    ("queued", lambda mgr: mgr.clear(), "withdrawn", "loop_stopped"),
+    ("queued", _replace, "withdrawn", "loop_replaced"),
+    # Bound to a claim but no turn was handed it (a restart before the wake was admitted or executed).
+    ("bound", lambda mgr: mgr.abandon_tick(), "withdrawn", "wake_abandoned"),
+    ("bound", lambda mgr: mgr.clear(), "withdrawn", "loop_stopped"),
+    ("bound", lambda mgr: mgr.resume(), "withdrawn", "loop_resumed"),
+    ("bound", lambda mgr: mgr.complete_tick("checked"), "withdrawn", "not_delivered"),
+    # A turn was handed it (a crash during or after execution): it may have run, its completion never will.
+    ("injected", lambda mgr: mgr.abandon_tick(), "uncertain", "wake_abandoned"),
+    ("injected", lambda mgr: mgr.clear(), "uncertain", "loop_stopped"),
+    ("injected", lambda mgr: mgr.pause(), "uncertain", "loop_paused"),
+    ("injected", lambda mgr: mgr.resume(), "uncertain", "loop_resumed"),
+    ("injected", _replace, "uncertain", "loop_replaced"),
 ])
-def test_a_stopped_paused_replaced_or_abandoned_wake_settles_the_receipt(home, fired, act, outcome, reason):
+def test_a_wake_that_never_completes_settles_the_receipt_from_durable_evidence(home, stage, act, outcome, reason):
     _queue(_loop())
-    if fired:
+    if stage != "queued":
         assert LoopManager(SID).fire_fenced_tick(None)
-    act(LoopManager(SID))
+    if stage == "injected":
+        assert LoopManager(SID).inject_wake_correction(_claim(), None)
+    act(LoopManager(SID))  # a fresh manager: what a restarted process reads
     receipt = LoopManager(SID).correction_receipt("intent-1")  # readable on the new loop after a replace too
     assert (receipt["state"], receipt["reason"]) == (outcome, reason)
 
@@ -93,6 +138,7 @@ def test_an_exact_retry_replays_its_receipt_and_a_conflicting_one_is_refused(hom
     assert LoopManager(SID).queue_correction(intent_id="intent-1", text="use the staging URL",
                                              loop_revision="stale", fence={}) == first
     LoopManager(SID).fire_fenced_tick(None)
+    LoopManager(SID).inject_wake_correction(_claim(), None)
     LoopManager(SID).complete_tick("done")
     # The first answer was lost: the retry reads the settled outcome, it never queues the text again.
     assert _queue(LoopManager(SID))["state"] == "consumed"
@@ -153,6 +199,52 @@ def test_a_revision_observed_before_a_wake_or_a_replace_is_refused(home):
     assert _refusal(lambda: LoopManager(SID), revision=observed) == "loop_revision_mismatch"
 
 
+def test_resume_of_an_active_idle_loop_keeps_a_pending_correction(home):
+    _queue(_loop())
+    LoopManager(SID).resume()
+    assert LoopManager(SID).correction_receipt("intent-1")["state"] == "pending"
+
+
+@pytest.mark.parametrize("control, outcome", [
+    (lambda mgr: mgr.pause(), ("withdrawn", "loop_paused")),
+    (lambda mgr: mgr.clear(), ("withdrawn", "loop_stopped")),
+    (_replace, ("withdrawn", "loop_replaced")),
+    (lambda mgr: mgr.resume(), ("pending", "")),
+])
+def test_a_control_from_a_manager_that_read_the_row_before_a_correction_never_erases_it(home, control, outcome):
+    stale = _loop()  # read before the correction existed
+    _queue(LoopManager(SID))
+    control(stale)
+    receipt = LoopManager(SID).correction_receipt("intent-1")
+    assert (receipt["state"], receipt["reason"]) == outcome
+
+
+@pytest.mark.parametrize("control", [
+    lambda mgr: mgr.pause(), lambda mgr: mgr.clear(), _replace, lambda mgr: mgr.resume()])
+def test_a_control_from_a_manager_that_read_the_row_mid_wake_never_regresses_a_consumed_receipt(home, control):
+    _queue(_loop())
+    LoopManager(SID).fire_fenced_tick(None)
+    stale = LoopManager(SID)  # read while the correction was delivering
+    LoopManager(SID).inject_wake_correction(_claim(), None)
+    LoopManager(SID).complete_tick("checked")
+    control(stale)
+    receipt = LoopManager(SID).correction_receipt("intent-1")
+    assert (receipt["state"], receipt["reason"]) == ("consumed", "wake_completed")
+
+
+def test_a_delayed_retry_of_an_intent_settled_before_later_ones_replays_it(home):
+    _loop()
+    for intent in ("intent-a", "intent-b"):
+        _queue(LoopManager(SID), intent=intent, text=f"text for {intent}")
+        LoopManager(SID).withdraw_correction(intent)
+    retry = _queue(LoopManager(SID), intent="intent-a", text="text for intent-a")
+    assert (retry["state"], retry["reason"]) == ("withdrawn", "caller_withdrew")
+    assert LoopManager(SID).state.correction["intent_id"] == "intent-b"  # nothing re-armed
+    assert LoopManager(SID).withdraw_correction("intent-a")["state"] == "withdrawn"
+    with pytest.raises(LoopCorrectionRefusal, match="intent_conflict"):
+        _queue(LoopManager(SID), intent="intent-a", text="different text")
+
+
 def test_withdraw_settles_only_a_pending_correction(home):
     _queue(_loop())
     receipt = LoopManager(SID).withdraw_correction("intent-1")
@@ -162,5 +254,7 @@ def test_withdraw_settles_only_a_pending_correction(home):
     LoopManager(SID).fire_fenced_tick(None)
     with pytest.raises(LoopCorrectionRefusal, match="correction_delivering"):
         LoopManager(SID).withdraw_correction("intent-2")
+    replay = LoopManager(SID).withdraw_correction("intent-1")  # still remembered after intent-2
+    assert (replay["state"], replay["reason"]) == ("withdrawn", "caller_withdrew")
     with pytest.raises(LoopCorrectionRefusal, match="not_found"):
-        LoopManager(SID).withdraw_correction("intent-1")  # superseded by intent-2's receipt
+        LoopManager(SID).withdraw_correction("intent-3")

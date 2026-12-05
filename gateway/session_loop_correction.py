@@ -1,16 +1,20 @@
 """``session.loop_correction``: a correction queued for the next wake of the session's interval /loop.
 
 The existing loop-tick lifecycle carries it. ``LoopManager.fire_fenced_tick`` binds a pending correction to
-the claim of the tick it fires, in that tick's one compare-and-set write, and appends it to the wake's own
-prompt, which ``admit_route_wake`` admits like any tick; ``complete_tick`` settles it ``consumed`` in the
-claimed write that completes the tick. ``abandon_tick`` and a pause, stop or replace settle it ``withdrawn``
-(``uncertain`` once a wake may have carried it). It is never a turn of its own, so it cannot fall back to an
-ordinary queued prompt the way an undelivered ``prompt.steer_queued`` transfer does.
+the claim of the tick it fires, in that tick's one compare-and-set write; the wake's admitted text never holds
+it. When the drain executes that wake's turn, ``inject_wake_correction`` re-checks the fence against the
+claimed admission row and, in a claimed write that marks it ``injected``, appends it to the turn's text right
+before the turn starts. ``complete_tick`` then settles it ``consumed`` in the claimed write that completes the
+tick. A wake that never got it (fence failed, loop paused, stopped, replaced or resumed, tick abandoned)
+settles it ``withdrawn``; once marked ``injected`` a wake that does not complete settles it ``uncertain``, and
+it is never handed to a turn twice. It is never a turn of its own, so it cannot fall back to an ordinary
+queued prompt the way an undelivered ``prompt.steer_queued`` transfer does.
 
 The fence is the caller's observation: this profile and session, the loop revision, and the session idle at
-an execution generation with nothing queued. The gateway's loop watcher re-checks it right before the wake
-fires (``wake_correction_refusal``): any turn or queued input since, a person's or not, withdraws it. The
-verb is a delivery mechanism, not policy: it grants no permission and lifts no hold.
+an execution generation with nothing queued. The loop watcher checks it before the wake fires
+(``wake_correction_refusal``), and the drain again at execution: the wake's claim must be the very next
+generation, with nothing queued behind it. Any turn or input since, a person's or not, withdraws it. The verb
+is a delivery mechanism, not policy: it grants no permission and lifts no hold.
 """
 import asyncio
 from functools import partial
@@ -61,6 +65,57 @@ def wake_correction_refusal(runner, state):
     if ref.session_id not in authority.sessions:
         return 'not_found'
     return _session_refusal(authority, ref, correction.get('generation'))
+
+
+def _execution_refusal(authority, ref, row, correction):
+    """Why the admitted wake *row* is not the very next turn of the idle session *correction* was fenced on."""
+    if authority.profile_id != correction.get('profile'):
+        return 'profile_mismatch'
+    if ref.session_id != correction.get('session_id'):
+        return 'session_mismatch'
+    generation = correction.get('generation')
+    if type(generation) is not int or row.get('generation') != generation + 1:
+        return 'generation_mismatch'  # another turn ran in between
+    if any(other['status'] == 'queued' and other['admission_id'] != row['admission_id']
+           for other in authority._pending_rows(ref)):
+        return 'input_pending'
+    return None
+
+
+async def inject_wake_correction(authority, ref, row, event):
+    """Hand the correction bound to the wake *event* runs (``LoopManager.fire_fenced_tick``) to that turn: called
+    by the drain right before the turn starts, under the turn's own profile scope. The fence verdict comes from
+    the claimed admission row; the ``injected`` mark is durable before the text reaches the model."""
+    from gateway.run_loop_acceptance import loop_tick_id
+    claim = loop_tick_id(event)
+    if claim is None or not isinstance(event.text, str):
+        return
+    sids = dict.fromkeys(filter(None, ((event.metadata or {}).get('gateway_session_id'),
+                                       authority.physical_target(ref))))
+
+    def bound():
+        from hermes_cli.loops import LoopManager
+        for sid in sids:
+            mgr = LoopManager(session_id=sid)
+            correction = getattr(mgr.state, 'correction', None) or {}
+            if correction.get('state') == 'delivering' and correction.get('claim') == claim and mgr.owns_tick(claim):
+                return sid, correction
+        return None
+
+    found = await authority.runner._run_in_executor_with_context(bound)
+    if found is None:
+        return
+    sid, correction = found
+    refusal = _execution_refusal(authority, ref, row, correction)
+
+    def inject():
+        from hermes_cli.loops import LoopManager
+        return LoopManager(session_id=sid).inject_wake_correction(claim, refusal)
+
+    text = await authority.runner._run_in_executor_with_context(inject)
+    if text is not None:
+        from hermes_cli.loops import WAKE_CORRECTION_TEMPLATE
+        event.text += WAKE_CORRECTION_TEMPLATE.format(text=text)
 
 
 def _result(state, receipt=None):

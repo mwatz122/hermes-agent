@@ -79,6 +79,11 @@ WAKE_CORRECTION_TEMPLATE = (
 )
 # A correction no wake has carried yet, and one bound to the claim of the wake carrying it.
 CORRECTION_OPEN = frozenset({"pending", "delivering"})
+# Settled intents a loop row remembers past the current one, so a delayed retry of an old intent replays its
+# receipt instead of queueing the text again.
+CORRECTION_TOMBSTONES = 32
+# A user control (pause, resume, stop, replace) re-applies itself to the row that won a write race this many times.
+_CONTROL_ATTEMPTS = 8
 # ``fire_tick``'s verdict for a pending correction: a driver that cannot check the session fence never delivers.
 UNFENCED_WAKE = "unfenced_wake"
 
@@ -366,6 +371,10 @@ def _dash(reason: Optional[str]) -> str:
     return f" — {reason}" if reason else ""
 
 
+def _text_digest(text: str) -> str:
+    return hashlib.sha256((text or "").strip().encode("utf-8", "replace")).hexdigest()
+
+
 def response_signals_complete(response: str) -> bool:
     """True when the agent ended its reply with the LOOP_COMPLETE marker."""
     return bool(response) and _LOOP_COMPLETE_RE.search(response) is not None
@@ -427,6 +436,20 @@ class LoopManager:
             return True
         self.refresh()
         return False
+
+    def _control(self, apply) -> bool:
+        """Apply a user control to the row as it stands: *apply* mutates ``self._state`` (False: nothing to do)
+        and the write is compare-and-set, re-applied to the reloaded row when another writer won. A manager that
+        read the row before a correction was queued, carried or settled never erases or regresses it."""
+        for _ in range(_CONTROL_ATTEMPTS):
+            if not apply():
+                return False
+            if self._raw is None:  # no row yet: nothing to race with
+                self._save()
+                return True
+            if self._save_claimed():
+                return True
+        raise RuntimeError(f"loop row for {self.session_id} kept changing; the control was not applied")
 
     def owns_tick(self, claim: str) -> bool:
         """The in-flight tick claim is *claim* (the tick's admitted turn may still run)."""
@@ -493,37 +516,54 @@ class LoopManager:
         )
         if later:
             state.next_due_at = now + state.current_delay
-        if self._state is not None:
-            # The replaced loop's correction never reaches the new one; its receipt stays readable.
-            self._close_correction("loop_replaced")
-            state.correction = self._state.correction
-        self._state = state
-        return self._save()
+
+        def replace() -> bool:
+            if self._state is not None:
+                # The replaced loop's correction never reaches the new one; its receipts stay readable.
+                self._close_correction("loop_replaced")
+                state.correction = self._state.correction
+                state.settled_corrections = self._state.settled_corrections
+            self._state = state
+            return True
+
+        self.refresh()  # replace the row as it stands, a stopped one included (its receipts carry over)
+        self._control(replace)
+        return self._state
 
     def pause(self, reason: str = "user-paused") -> Optional[LoopState]:
-        s = self._state
-        if not s or s.status not in {"active", "paused"}:
-            return None
-        self._close_correction("loop_paused")
-        s.status, s.paused_reason, s.awaiting_response, s.queued_turn = "paused", reason, False, ""
-        return self._save()
+        def apply() -> bool:
+            s = self._state
+            if not s or s.status not in {"active", "paused"}:
+                return False
+            self._close_correction("loop_paused")
+            s.status, s.paused_reason, s.awaiting_response, s.queued_turn = "paused", reason, False, ""
+            return True
+        return self._state if self._control(apply) else None
 
     def resume(self) -> Optional[LoopState]:
-        s = self._state
-        if not s or s.status == "cleared":
-            return None
-        s.status, s.paused_reason, s.awaiting_response, s.queued_turn = "active", None, False, ""
-        # Re-arm relative to now so a long pause doesn't fire instantly N times.
-        delay = s.current_delay or s.interval_seconds or self_paced_floor_seconds()
-        s.next_due_at = time.time() + min(delay, 5.0)
-        return self._save()
+        def apply() -> bool:
+            s = self._state
+            if not s or s.status == "cleared":
+                return False
+            if self._bound_correction():
+                # Resume drops the in-flight tick's claim: the correction that wake carries settles with it.
+                self._close_correction("loop_resumed")
+            s.status, s.paused_reason, s.awaiting_response, s.queued_turn = "active", None, False, ""
+            # Re-arm relative to now so a long pause doesn't fire instantly N times.
+            delay = s.current_delay or s.interval_seconds or self_paced_floor_seconds()
+            s.next_due_at = time.time() + min(delay, 5.0)
+            return True
+        return self._state if self._control(apply) else None
 
     def clear(self) -> bool:
-        if self._state is None or self._state.status == "cleared":
+        def apply() -> bool:
+            if self._state is None or self._state.status == "cleared":
+                return False
+            self._close_correction("loop_stopped")
+            self._state.status = "cleared"
+            return True
+        if not self._control(apply):
             return False
-        self._close_correction("loop_stopped")
-        self._state.status = "cleared"
-        self._save()
         self._state = None
         return True
 
@@ -551,8 +591,8 @@ class LoopManager:
 
     def fire_fenced_tick(self, correction_refusal: Optional[str]) -> Optional[str]:
         """:meth:`fire_tick` for a driver that checked a pending correction's session fence. ``None`` binds the
-        correction to this tick's claim in the same compare-and-set write and appends it to the wake's prompt;
-        a reason withdraws it, and the tick fires without it."""
+        correction to this tick's claim in the same compare-and-set write; a reason withdraws it. The returned
+        prompt never carries it: :meth:`inject_wake_correction` hands it to the wake when its turn executes."""
         s = self._state
         if s is None or not self.is_due():
             return None
@@ -564,7 +604,8 @@ class LoopManager:
         s.next_due_at = s.last_fired_at + (s.current_delay or s.interval_seconds or self_paced_floor_seconds())
         correction = s.correction if s.correction.get("state") == "pending" else None
         if correction is not None and correction_refusal is None:
-            s.correction = {**correction, "state": "delivering", "claim": s.queued_turn, "tick": s.ticks_fired}
+            s.correction = {**correction, "state": "delivering", "claim": s.queued_turn, "tick": s.ticks_fired,
+                            "injected": False}
         elif correction is not None:
             self._settle_correction("withdrawn", correction_refusal)
         if not self._save_claimed():
@@ -574,19 +615,17 @@ class LoopManager:
             return s.prompt.strip()
         cadence = f", {s.cadence_label()}" if s.mode == "interval" else ", self-paced"
         template = WAKEUP_PROMPT_WITH_UNTIL_TEMPLATE if s.until else WAKEUP_PROMPT_TEMPLATE
-        wakeup = template.format(tick=s.ticks_fired, cadence=cadence, prompt=s.prompt, until=s.until)
-        if s.correction.get("state") == "delivering" and s.correction.get("claim") == s.queued_turn:
-            wakeup += WAKE_CORRECTION_TEMPLATE.format(text=s.correction["text"])
-        return wakeup
+        return template.format(tick=s.ticks_fired, cadence=cadence, prompt=s.prompt, until=s.until)
 
     def abandon_tick(self) -> None:
         """Roll back a fired tick whose injection failed (nothing ran); a loop changed since is left alone.
-        A correction the tick carried is withdrawn, not re-armed: the session it was fenced on may have moved."""
+        A correction the tick carried is never re-armed: ``withdrawn`` only while its durable ``injected`` mark
+        proves no turn was handed it, else ``uncertain`` (a crash after it may have run)."""
         s = self._state
         if s is None or not s.awaiting_response:
             return
         if self._bound_correction():
-            self._settle_correction("withdrawn", "wake_not_run")
+            self._close_correction("wake_abandoned")
         s.awaiting_response, s.queued_turn = False, ""
         s.ticks_fired = max(0, s.ticks_fired - 1)
         self._save_claimed()
@@ -604,18 +643,43 @@ class LoopManager:
                                   "settled_at": time.time()}
 
     def _close_correction(self, reason: str) -> None:
-        """The loop is paused, stopped or replaced: a pending correction is withdrawn; one a wake may already
-        have carried is ``uncertain`` (its completion will never be recorded)."""
-        state = (self._state.correction if self._state else {}).get("state")
-        if state in CORRECTION_OPEN:
-            self._settle_correction("withdrawn" if state == "pending" else "uncertain", reason)
+        """The correction's wake will never complete here (paused, stopped, replaced, resumed, abandoned): one no
+        turn was handed (pending, or bound but never marked ``injected``) is withdrawn; one a turn may have read
+        is ``uncertain``."""
+        correction = self._state.correction if self._state else {}
+        if correction.get("state") in CORRECTION_OPEN:
+            unread = correction["state"] == "pending" or not correction.get("injected")
+            self._settle_correction("withdrawn" if unread else "uncertain", reason)
+
+    def _receipts(self):
+        s = self._state
+        return ([s.correction] if s.correction else []) + list(reversed(s.settled_corrections)) if s else []
 
     def correction_receipt(self, intent_id: str) -> dict[str, Any]:
-        """The receipt of the correction *intent_id* names; ``not_found`` when this loop row holds no such intent."""
-        receipt = self._state.correction if self._state else {}
-        if not intent_id or receipt.get("intent_id") != intent_id:
+        """The receipt of the correction *intent_id* names, the current one or a remembered settled one;
+        ``not_found`` when this loop row holds no such intent."""
+        receipt = next((r for r in self._receipts() if intent_id and r.get("intent_id") == intent_id), None)
+        if receipt is None:
             raise LoopCorrectionRefusal("not_found")
         return dict(receipt)
+
+    def inject_wake_correction(self, claim: str, refusal: Optional[str]) -> Optional[str]:
+        """At the execution of the wake *claim* names, right before its text reaches the model: ``None`` marks the
+        bound correction ``injected`` in a claimed write and returns its text for the caller to append; a reason
+        withdraws it. Nothing (None) when no correction is bound to *claim* or the write lost a race (the loop
+        changed: its control settled the correction, which no turn was handed). One already injected, whose
+        wake now executes again, is never handed over twice: ``uncertain``."""
+        s = self._state
+        correction = s.correction if s is not None else {}
+        if not (self.owns_tick(claim) and correction.get("state") == "delivering" and correction.get("claim") == claim):
+            return None
+        if correction.get("injected") or refusal is not None:
+            self._settle_correction(*(("uncertain", "wake_reexecuted") if correction.get("injected")
+                                      else ("withdrawn", refusal)))
+            self._save_claimed()
+            return None
+        s.correction = {**correction, "injected": True}
+        return correction["text"] if self._save_claimed() else None
 
     def queue_correction(self, *, intent_id: str, text: str, loop_revision: str, fence: dict[str, Any]) -> dict[str, Any]:
         """Queue *text* for the next wake of this exact loop revision; the receipt. An exact retry (same
@@ -625,10 +689,11 @@ class LoopManager:
         if not intent_id or not text:
             raise LoopCorrectionRefusal("invalid_params")
         existing = s.correction if s is not None else {}
-        if existing.get("intent_id") == intent_id:
-            if existing.get("text") != text:
+        known = next((r for r in self._receipts() if r.get("intent_id") == intent_id), None)
+        if known is not None:
+            if known.get("text_sha256") != _text_digest(text):
                 raise LoopCorrectionRefusal("intent_conflict")
-            return dict(existing)
+            return dict(known)
         if s is None or s.status != "active":
             raise LoopCorrectionRefusal("loop_inactive")
         # Only the gateway's watcher fires fenced ticks, and it fires only routed loops: a route-less loop's
@@ -642,8 +707,11 @@ class LoopManager:
             raise LoopCorrectionRefusal("loop_busy")
         if existing.get("state") in CORRECTION_OPEN:
             raise LoopCorrectionRefusal("correction_pending")
-        s.correction = {**fence, "intent_id": intent_id, "text": text, "loop_revision": loop_revision,
-                        "state": "pending", "reason": "", "queued_at": time.time()}
+        if existing:  # settled: remembered by intent, so a delayed retry of it replays instead of re-arming
+            tombstone = {k: existing.get(k) for k in ("intent_id", "text_sha256", "state", "reason", "tick")}
+            s.settled_corrections = [*s.settled_corrections, tombstone][-CORRECTION_TOMBSTONES:]
+        s.correction = {**fence, "intent_id": intent_id, "text": text, "text_sha256": _text_digest(text),
+                        "loop_revision": loop_revision, "state": "pending", "reason": "", "queued_at": time.time()}
         if not self._save_claimed():
             raise LoopCorrectionRefusal("loop_changed")
         return dict(s.correction)
@@ -654,10 +722,11 @@ class LoopManager:
         receipt = self.correction_receipt(intent_id)
         if receipt["state"] == "delivering":
             raise LoopCorrectionRefusal("correction_delivering")
-        if receipt["state"] == "pending":
-            self._settle_correction("withdrawn", "caller_withdrew")
-            if not self._save_claimed():
-                raise LoopCorrectionRefusal("loop_changed")
+        if receipt["state"] != "pending":
+            return receipt
+        self._settle_correction("withdrawn", "caller_withdrew")
+        if not self._save_claimed():
+            raise LoopCorrectionRefusal("loop_changed")
         return dict(self._state.correction)
 
     def _stop(self, status: str, reason: str, message: str) -> dict[str, Any]:
@@ -687,8 +756,11 @@ class LoopManager:
         if s is None or not s.awaiting_response:
             return {"status": s.status if s else None, "stopped": False, "reason": "no tick in flight", "message": ""}
         if self._bound_correction():
-            # Settled in the same claimed write as the tick: the wake that carried it ran to its end.
-            self._settle_correction("consumed", "wake_completed")
+            # Settled in the same claimed write as the tick: consumed only when the wake was handed it.
+            if s.correction.get("injected"):
+                self._settle_correction("consumed", "wake_completed")
+            else:
+                self._settle_correction("withdrawn", "not_delivered")
         s.awaiting_response, s.queued_turn = False, ""
         now = time.time()
         ticks = _ticks_label(s.ticks_fired)

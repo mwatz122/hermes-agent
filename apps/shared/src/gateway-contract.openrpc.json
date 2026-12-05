@@ -41027,7 +41027,7 @@
       },
       "SessionLoopCorrectionResult": {
         "additionalProperties": false,
-        "description": "``gateway/session_loop_correction.py``: the loop as it stands and, when ``intent_id`` names it, that\ncorrection's receipt. ``state``: pending -> delivering (bound to a wake's claim) -> consumed (that wake\ncompleted), or withdrawn / uncertain (the loop stopped mid-wake) with ``reason``.",
+        "description": "``gateway/session_loop_correction.py``: the loop as it stands and, when ``intent_id`` names it, that\ncorrection's receipt. ``state``: pending -> delivering (bound to a wake's claim) -> consumed (that wake\ncompleted), withdrawn (no turn was handed it), or uncertain (a turn was handed it but the wake did not\ncomplete), with ``reason``. A settled intent stays readable after later ones.",
         "properties": {
           "loop_status": {
             "anyOf": [

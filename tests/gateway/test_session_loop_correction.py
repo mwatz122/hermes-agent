@@ -1,10 +1,12 @@
 """``session.loop_correction``: a correction for an idle session's next /loop wake reaches the model inside that
-wake's own admitted turn, fenced to the session's idle generation; any input since withdraws it.
+wake's own admitted turn, fenced to the session's idle generation; any input since withdraws it, also input that
+lands after the watcher's fence check and before the wake runs.
 
 Regression for agent-home #1041: the only way to correct an idle loop owner was an ordinary prompt (a separate
 turn), and ``prompt.steer_queued`` can hand undrained text back to the FIFO as one. Real GatewayRunner,
 DiscordAdapter, SessionAuthority and drain over SQLite, real LoopManager; the turn body is a stand-in.
 """
+import json
 import os
 from types import SimpleNamespace
 
@@ -153,3 +155,145 @@ async def test_queue_refuses_a_stale_or_unsafe_fence_without_writing(monkeypatch
     assert await refusal(loop_revision=revision, execution_generation=generation) == 'unsupported_session'
     with pytest.raises(AuthorityRefusal, match='not_found'):
         await _rpc(owner, sid, action='status', intent_id='nudge-3')
+
+
+@pytest.mark.asyncio
+async def test_input_between_the_fence_check_and_the_wake_admission_keeps_the_correction_out_of_the_turn(monkeypatch):
+    """The watcher's fence held when it fired the tick (the correction is bound); a person's message is admitted and
+    runs before the wake is: the drain's own fence check at execution keeps the stale correction out."""
+    import asyncio
+    from gateway import session_automation
+    from hermes_cli.loops import LoopManager
+    owner = await _owner(monkeypatch)
+    sid, generation, revision = await _idle_loop(owner)
+    await _rpc(owner, sid, action='queue', intent_id='nudge-race', text=CORRECTION,
+               loop_revision=revision, execution_generation=generation)
+    real, fenced, spoke = session_automation.admit_route_wake, asyncio.Event(), asyncio.Event()
+
+    async def admit(*args, **kwargs):
+        fenced.set()
+        await spoke.wait()  # the wake's admission waits until the person's message ran
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(session_automation, 'admit_route_wake', admit)
+
+    async def person():
+        await fenced.wait()
+        assert LoopManager(sid).state.correction['state'] == 'delivering'  # past the watcher's fence
+        await _say(owner, 'stop, leave it alone')
+        spoke.set()
+    talking = asyncio.create_task(person())
+    wake = await _fire(owner, sid)
+    await talking
+    assert owner.executed[-2:] == ['stop, leave it alone', wake] and CORRECTION not in wake
+    receipt = await _rpc(owner, sid, action='status', intent_id='nudge-race')
+    assert (receipt['state'], receipt['reason']) == ('withdrawn', 'generation_mismatch')
+
+
+@pytest.mark.asyncio
+async def test_a_delayed_retry_of_a_withdrawn_intent_never_rearms_after_later_ones(monkeypatch):
+    owner = await _owner(monkeypatch)
+    sid, generation, revision = await _idle_loop(owner)
+
+    async def queue(intent):
+        return await _rpc(owner, sid, action='queue', intent_id=intent, text=f'{CORRECTION} ({intent})',
+                          loop_revision=revision, execution_generation=generation)
+    for intent in ('nudge-a', 'nudge-b'):
+        assert (await queue(intent))['state'] == 'pending'
+        assert (await _rpc(owner, sid, action='withdraw', intent_id=intent))['state'] == 'withdrawn'
+    retry = await queue('nudge-a')  # the gateway delivers A's first request again, late
+    assert (retry['intent_id'], retry['state'], retry['reason']) == ('nudge-a', 'withdrawn', 'caller_withdrew')
+    wake = await _fire(owner, sid)
+    assert CORRECTION not in wake
+
+
+def _bound_wake(sid, fence_generation=3):
+    """A routed interval loop whose next wake is bound to a correction fenced at *fence_generation*;
+    ``(claim, the wake's event)`` as the drain restores it from the admission row."""
+    from hermes_cli.loops import LoopManager, dispatch_loop_command
+    dispatch_loop_command(LoopManager(sid), '1m check CI', route={'platform': 'telegram', 'chat_id': '1'})
+    LoopManager(sid).queue_correction(intent_id='nudge-r', text=CORRECTION, loop_revision=LoopManager(sid).state.revision(),
+                                      fence={'profile': '/p', 'session_id': 's', 'generation': fence_generation})
+    wake = LoopManager(sid).fire_fenced_tick(None)
+    claim = LoopManager(sid).state.queued_turn
+    return claim, SimpleNamespace(text=wake, metadata={'gateway_session_id': sid},
+                                  message_id=json.dumps(['loop-tick', 'key', claim]))
+
+
+def _drain_authority(sid, queued=()):
+    async def in_executor(fn, *args):
+        return fn(*args)
+    rows = [{'admission_id': 'wake', 'status': 'started'}] + [{'admission_id': q, 'status': 'queued'} for q in queued]
+    return SimpleNamespace(profile_id='/p', physical_target=lambda ref: sid, _pending_rows=lambda ref: rows,
+                           runner=SimpleNamespace(_run_in_executor_with_context=in_executor))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('row_generation, queued, delivered', [
+    (4, (), True),  # the very next turn after the fenced idle generation 3
+    (5, (), False),  # another turn ran first
+    (4, ('human',), False),  # input waits behind the wake
+])
+async def test_the_drain_hands_a_bound_correction_only_to_the_very_next_turn(row_generation, queued, delivered):
+    """Every step reads the durable loop row afresh, as a gateway restarted after the tick fired would."""
+    from gateway.session_contract import SessionRef
+    from gateway.session_loop_correction import inject_wake_correction
+    from hermes_cli.loops import LoopManager
+    sid = f'sid-drain-{row_generation}-{len(queued)}'
+    _claim, event = _bound_wake(sid)
+    text = event.text
+    await inject_wake_correction(_drain_authority(sid, queued), SessionRef('/p', 's'),
+                                 {'admission_id': 'wake', 'generation': row_generation}, event)
+    receipt = LoopManager(sid).correction_receipt('nudge-r')
+    if delivered:
+        assert event.text.startswith(text) and event.text.endswith(CORRECTION)
+        assert (receipt['state'], receipt['injected']) == ('delivering', True)
+    else:
+        assert event.text == text
+        assert (receipt['state'], receipt['reason']) == (
+            'withdrawn', 'generation_mismatch' if row_generation == 5 else 'input_pending')
+
+
+@pytest.mark.asyncio
+async def test_a_wake_run_again_after_a_restart_never_gets_the_correction_twice():
+    from gateway.session_contract import SessionRef
+    from gateway.session_loop_correction import inject_wake_correction
+    from hermes_cli.loops import LoopManager
+    sid = 'sid-drain-again'
+    _claim, event = _bound_wake(sid)
+    text = event.text
+    row, ref = {'admission_id': 'wake', 'generation': 4}, SessionRef('/p', 's')
+    await inject_wake_correction(_drain_authority(sid), ref, row, event)
+    assert event.text.endswith(CORRECTION)
+    event.text = text  # the restarted drain restores the same admitted wake from its row
+    await inject_wake_correction(_drain_authority(sid), ref, row, event)
+    assert event.text == text
+    receipt = LoopManager(sid).correction_receipt('nudge-r')
+    assert (receipt['state'], receipt['reason']) == ('uncertain', 'wake_reexecuted')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('injected, outcome', [(False, 'withdrawn'), (True, 'uncertain')])
+async def test_a_wake_released_after_a_restart_settles_by_whether_a_turn_was_handed_it(monkeypatch, injected, outcome):
+    """The admission left the queue (a restart before admission, or one during or after execution before
+    completion): the watcher's release proves nothing ran only while no turn was handed the correction."""
+    from gateway import session_authorities, session_persistence
+    from gateway.run import GatewayRunner
+    from hermes_cli.loops import LoopManager
+    sid = f'sid-release-{injected}'
+    claim, _event = _bound_wake(sid)
+    if injected:
+        assert LoopManager(sid).inject_wake_correction(claim, None)
+    runner = object.__new__(GatewayRunner)
+
+    async def in_executor(fn, *args):
+        return fn(*args)
+    runner._run_in_executor_with_context = in_executor
+    store = SimpleNamespace(admissions=SimpleNamespace(list=lambda session_id: []),
+                            bindings=SimpleNamespace(lineage_owner=lambda owner: owner))
+    monkeypatch.setattr(session_authorities, 'active_authority', lambda _runner: SimpleNamespace(logical_owner=str))
+    monkeypatch.setattr(session_persistence, 'authority_persistence', lambda _authority: store)
+    state = LoopManager(sid).state
+    await runner._release_dropped_queued_tick(sid, state, state.last_fired_at + 3600)
+    state = LoopManager(sid).state
+    assert not state.awaiting_response
+    assert (state.correction['state'], state.correction['reason']) == (outcome, 'wake_abandoned')

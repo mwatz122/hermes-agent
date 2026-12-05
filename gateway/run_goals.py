@@ -615,8 +615,9 @@ class GatewayGoalsMixin:
         from gateway.session_loop_correction import correction_pending, wake_correction_refusal
 
         def fire():
-            # A queued correction rides this wake only while its session fence still holds (checked here, in the
-            # same executor hop as the claim); otherwise the tick fires without it and its receipt reads withdrawn.
+            # A queued correction binds to this wake's claim only while its session fence still holds (checked
+            # here, in the same executor hop as the claim; the drain re-checks it when the wake executes, which is
+            # when the text joins the turn); otherwise the tick fires without it and its receipt reads withdrawn.
             if correction_pending(mgr.state):
                 return mgr.fire_fenced_tick(wake_correction_refusal(self, mgr.state))
             return mgr.fire_tick()
