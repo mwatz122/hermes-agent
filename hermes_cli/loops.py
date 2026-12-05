@@ -229,9 +229,9 @@ class LoopState(_StoredLoopState):
 
     def revision(self) -> str:
         """Opaque fence for "this loop, before its next wake and its next correction": a replaced loop (new
-        ``created_at``), a fired wake (``ticks_fired``) or a newly queued correction intent changes it. Only the
+        ``incarnation``), a fired wake (``ticks_fired``) or a newly queued correction intent changes it. Only the
         correction fence reads it."""
-        return f"{self.created_at!r}:{self.ticks_fired}:{self.corrections_queued}"
+        return f"{_loop_identity(self)}:{self.ticks_fired}:{self.corrections_queued}"
 
 
 _META_PREFIX = "loop:"
@@ -373,9 +373,12 @@ def _dash(reason: Optional[str]) -> str:
     return f" — {reason}" if reason else ""
 
 
-def _loop_identity(state: Optional[LoopState]) -> Optional[float]:
-    """Which loop a row holds (``created_at``: a replace makes a new one), None for no loop or a stopped one."""
-    return state.created_at if state is not None and state.status != "cleared" else None
+def _loop_identity(state: Optional[LoopState]) -> Optional[str]:
+    """Which loop a row holds (its ``incarnation``, unique per set; ``created_at`` for a row written before it
+    existed), None for no loop or a stopped one."""
+    if state is None or state.status == "cleared":
+        return None
+    return state.incarnation or repr(state.created_at)
 
 
 def _text_digest(text: str) -> str:
@@ -444,6 +447,20 @@ class LoopManager:
         self.refresh()
         return False
 
+    def _save_new(self) -> bool:
+        """Insert-if-absent write of a row this manager read as missing: another writer that created the row
+        first wins, and this manager reloads (False) instead of overwriting that loop and its correction."""
+        db = _get_session_db()
+        if db is None:
+            self._save()  # no store: the write is dropped with its warning, nothing to race with
+            return True
+        new = self._state.to_json()
+        if _db_op("insert_meta", lambda: db.state_meta.insert(_meta_key(self.session_id), new), False):
+            self._raw = new
+            return True
+        self.refresh()
+        return False
+
     def _control(self, apply, *, same_loop: bool = True) -> bool:
         """Apply a user control to the row as it stands: *apply* mutates ``self._state`` (False: nothing to do)
         and the write is compare-and-set, re-applied to the reloaded row when another writer won. A manager that
@@ -454,10 +471,7 @@ class LoopManager:
         for _ in range(_CONTROL_ATTEMPTS):
             if (same_loop and _loop_identity(self._state) != loop) or not apply():
                 return False
-            if self._raw is None:  # no row yet: nothing to race with
-                self._save()
-                return True
-            if self._save_claimed():
+            if self._save_new() if self._raw is None else self._save_claimed():
                 return True
         raise RuntimeError(f"loop row for {self.session_id} kept changing; the control was not applied")
 
@@ -520,6 +534,7 @@ class LoopManager:
             until=(until or "").strip(),
             max_ticks=0 if forever else max_ticks_default(),
             created_at=now,
+            incarnation=uuid.uuid4().hex,
             next_due_at=now,
             route=dict(route or {}),
             quiet=bool(forever and later),  # the /heartbeat form keeps heartbeat's quiet delivery

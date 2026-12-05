@@ -216,6 +216,9 @@ class LoopState:
     # Corrections ever queued on this loop: part of its correction revision, so a request fenced before a later
     # intent was queued (a delayed retry whose settled receipt was since forgotten) can never be accepted anew.
     corrections_queued: int = 0
+    # Unique per ``/loop`` set (a replace makes a new one, even within the same clock tick): which loop a row holds,
+    # for the correction fence and for a control that must stay on the loop it read. Empty on rows written before.
+    incarnation: str = ""
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)

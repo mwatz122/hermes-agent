@@ -291,6 +291,38 @@ def test_a_control_from_a_manager_that_read_a_replaced_loop_never_acts_on_the_ne
     assert new_status == "paused" or state.correction["state"] == "pending"
 
 
+def test_a_first_creation_racing_another_creator_never_overwrites_its_loop_or_correction(home):
+    """Two managers read the row as missing; the other one creates the loop and queues a correction first."""
+    first = LoopManager(SID)
+    real_refresh, raced = first.refresh, []
+
+    def refresh():
+        real_refresh()
+        if not raced:  # right after this manager read the row as missing
+            raced.append(True)
+            _queue(_loop())
+    first.refresh = refresh
+    dispatch_loop_command(first, "5m another task", route=ROUTE)
+    state = LoopManager(SID).state
+    assert state.prompt == "another task"
+    receipt = LoopManager(SID).correction_receipt("intent-1")  # replaced, never erased
+    assert (receipt["state"], receipt["reason"]) == ("withdrawn", "loop_replaced")
+
+
+def test_a_replace_in_the_same_clock_tick_is_still_a_new_loop(home, monkeypatch):
+    from types import SimpleNamespace
+    from hermes_cli import loops
+    monkeypatch.setattr(loops, "time", SimpleNamespace(time=lambda: 1_800_000_000.0))
+    stale = _loop()
+    observed = stale.state.revision()
+    _loop()  # the same loop text, set again within the same timestamp
+    assert LoopManager(SID).state.created_at == stale.state.created_at
+    assert stale.pause() is None  # a control of the replaced loop never lands on the new one
+    assert LoopManager(SID).state.status == "active"
+    with pytest.raises(LoopCorrectionRefusal, match="loop_revision_mismatch"):
+        _queue(LoopManager(SID), revision=observed)
+
+
 def test_withdraw_settles_only_a_pending_correction(home):
     _queue(_loop())
     receipt = LoopManager(SID).withdraw_correction("intent-1")

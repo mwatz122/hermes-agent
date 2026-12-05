@@ -4,7 +4,8 @@ The existing loop-tick lifecycle carries it. ``LoopManager.fire_fenced_tick`` bi
 the claim of the tick it fires, in that tick's one compare-and-set write; the wake's admitted text never holds
 it. When the drain executes that wake's turn, ``inject_wake_correction`` re-checks the fence against the
 claimed admission row and, in a claimed write that marks it ``injected``, appends it to the turn's text right
-before the turn starts. ``complete_tick`` then settles it ``consumed`` in the claimed write that completes the
+before the turn starts, all under the admission order lock: no input commits between that check and the append,
+so input is either seen by the check or queued behind a wake that already holds the correction. ``complete_tick`` then settles it ``consumed`` in the claimed write that completes the
 tick. A wake that never got it (fence failed, loop paused, stopped, replaced or resumed, tick abandoned)
 settles it ``withdrawn``; once marked ``injected`` a wake that does not complete settles it ``uncertain``, and
 it is never handed to a turn twice. It is never a turn of its own, so it cannot fall back to an ordinary
@@ -106,16 +107,20 @@ async def inject_wake_correction(authority, ref, row, event):
     if found is None:
         return
     sid, correction = found
-    refusal = _execution_refusal(authority, ref, row, correction)
+    from gateway.session_runtime_workers import admission_order
+    from hermes_cli.loops import WAKE_CORRECTION_TEMPLATE
+    # One point in the FIFO's commit order: input committing before it is seen by the check (and withdraws the
+    # correction), input committing after it queues behind this wake, which already carries the correction.
+    async with admission_order(authority):
+        refusal = _execution_refusal(authority, ref, row, correction)
 
-    def inject():
-        from hermes_cli.loops import LoopManager
-        return LoopManager(session_id=sid).inject_wake_correction(claim, refusal)
+        def inject():
+            from hermes_cli.loops import LoopManager
+            return LoopManager(session_id=sid).inject_wake_correction(claim, refusal)
 
-    text = await authority.runner._run_in_executor_with_context(inject)
-    if text is not None:
-        from hermes_cli.loops import WAKE_CORRECTION_TEMPLATE
-        event.text += WAKE_CORRECTION_TEMPLATE.format(text=text)
+        text = await authority.runner._run_in_executor_with_context(inject)
+        if text is not None:
+            event.text += WAKE_CORRECTION_TEMPLATE.format(text=text)
 
 
 def _result(state, receipt=None):

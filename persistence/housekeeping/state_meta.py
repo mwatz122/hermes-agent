@@ -48,6 +48,14 @@ class StateMetaRepository(Protocol):
         ``ValueError`` before any store access; a read-only assembly refuses with a typed store error."""
         ...
 
+    def insert(self, key: str, value: str) -> bool:
+        """Insert-if-absent: write ``value`` only when ``key`` was never set; ``True`` when it wrote, ``False``
+        (nothing written) when the key holds any value. The check and the write are one store operation, so of two
+        writers creating the same key exactly one wins and the other can reload and compare-and-set
+        (``replace``). Empty ``key`` raises ``ValueError`` before any store access; a read-only assembly refuses
+        with a typed store error."""
+        ...
+
     def list_prefix(self, prefix: str) -> tuple[StateMetaEntry, ...]:
         """Every key in this scope that starts with ``prefix`` (wildcard characters are literal; ASCII letters match either case, every other character only itself), with its value, in the order the keys were first stored (``set`` on a stored key keeps its place); an unmatched prefix reads an empty tuple. Empty ``prefix`` raises ``ValueError`` before any store access: this is a bounded read, never an enumeration. Read-only assemblies serve this read."""
         ...

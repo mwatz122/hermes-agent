@@ -60,6 +60,15 @@ class InMemoryStateMetaRepository:
         table[key] = value
         return True
 
+    def insert(self, key: str, value: str) -> bool:
+        scope = self._backend.scope
+        require_key(key)
+        table = state_meta_table(self._backend, scope)
+        if key in table:
+            return False
+        table[key] = value
+        return True
+
     def list_prefix(self, prefix: str) -> tuple[StateMetaEntry, ...]:
         scope = self._backend.scope
         require_key(prefix)

@@ -147,3 +147,15 @@ def test_replace_writes_only_over_the_expected_value(backend, scope_a):
     assert store_a.state_meta.get("claim:one") == "b"
     with pytest.raises(ValueError):
         store_a.state_meta.replace("", "a", "b")
+
+
+def test_insert_writes_only_a_key_never_set(backend, scope_a):
+    store_a = backend.open(scope_a)
+    # CONTRACT: the first insert of a key writes and reports True.
+    assert store_a.state_meta.insert("claim:new", "a") is True
+    assert store_a.state_meta.get("claim:new") == "a"
+    # CONTRACT: a second creator loses and writes nothing, whatever value it brings.
+    assert store_a.state_meta.insert("claim:new", "b") is False
+    assert store_a.state_meta.get("claim:new") == "a"
+    with pytest.raises(ValueError):
+        store_a.state_meta.insert("", "a")

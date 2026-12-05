@@ -1474,6 +1474,11 @@ class StoreHolder:
         return self._write_rowcount(
             "UPDATE state_meta SET value = ? WHERE key = ? AND value = ?", (value, key, expected)) == 1
 
+    def insert_meta(self, key: str, value: str) -> bool:
+        """Insert-if-absent state_meta[key]: one INSERT that writes nothing over an existing key."""
+        return self._write_rowcount(
+            "INSERT INTO state_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING", (key, value)) == 1
+
     def list_meta_prefix(self, prefix: str) -> list[tuple[str, str]]:
         """``[(key, value), ...]`` for state_meta keys starting with the literal
         ``prefix`` (LIKE wildcards escaped) — e.g. ``loop:<session_id>`` rows."""
