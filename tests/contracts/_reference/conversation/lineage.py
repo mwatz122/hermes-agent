@@ -19,6 +19,7 @@ from persistence.conversation.sessions import (
     END_REASON_ORPHANED_COMPRESSION,
     SessionLineageKind,
     SessionRecord,
+    parse_model_config,
 )
 from persistence.core.identity import MessageId
 
@@ -78,7 +79,8 @@ def _non_continuation(row: Mapping[str, Any], parent_id: str) -> bool:
 
 def _descent_child(table: Mapping[str, dict[str, Any]], row: Mapping[str, Any]) -> bool:
     """A child a resume descends into: no fork marker at all, no legacy reset child of a reset-ended parent on the same routing key, not a tool row."""
-    if row["source"] == "tool" or any(row["model_config"].get(marker) is not None for marker in _FORK_MARKERS):
+    config = parse_model_config(row["model_config"])
+    if row["source"] == "tool" or any(config.get(marker) is not None for marker in _FORK_MARKERS):
         return False
     parent = table.get(row["parent_session_id"]) if row["parent_session_id"] else None
     return not (parent is not None and parent["end_reason"] in RESET_END_REASONS and row["session_key"] and row["session_key"] == parent["session_key"])
@@ -112,12 +114,15 @@ class InMemoryLineageRepository:
     def __init__(self, backend: InMemoryBackend) -> None:
         self._backend = backend
 
-    def _chain_step(self, scope: ProfileScope, table: Mapping[str, dict[str, Any]], current: str) -> Optional[str]:
-        """The preferred continuation of ``current``: a child of a compression-ended parent without a fork marker, reset or tool origin; one that compressed again first, then an open one, then the most recently active."""
+    def _chain_children(self, table: Mapping[str, dict[str, Any]], current: str) -> list[dict[str, Any]]:
         parent = table.get(current)
         if parent is None or parent["end_reason"] != END_REASON_COMPRESSION:
-            return None
-        candidates = [row for row in table.values() if row["parent_session_id"] == current and _descent_child(table, row)]
+            return []
+        return [row for row in table.values() if row["parent_session_id"] == current and _descent_child(table, row)]
+
+    def _chain_step(self, scope: ProfileScope, table: Mapping[str, dict[str, Any]], current: str) -> Optional[str]:
+        """The preferred continuation of ``current``: a child of a compression-ended parent without a fork marker, reset or tool origin; one that compressed again first, then an open one, then the most recently active."""
+        candidates = self._chain_children(table, current)
         if not candidates:
             return None
 

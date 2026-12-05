@@ -4,6 +4,7 @@ The real dispatcher and isolated SQLite store exercise the read boundary, includ
 replacement while a worker is reading. No model, live gateway or external profile is used.
 """
 import asyncio
+import contextlib
 import json
 from dataclasses import replace
 import threading
@@ -37,6 +38,162 @@ def _no_writes(monkeypatch, db):
         pytest.fail('inspection attempted a durable write')
     monkeypatch.setattr(raw_holder(db), '_execute_write', refused)
     monkeypatch.setattr(raw_holder(db), 'flush_for_read', refused)
+
+
+@pytest.fixture(params=['sqlite', 'in_memory'])
+def metadata_batch_owner(request, tmp_path, monkeypatch):
+    from gateway.session_local import commit_local_session, stage_local_session
+    from persistence import ProfileScope
+    from tests.contracts.conftest import registered_backend_factory
+    from tests.gateway.test_local_receipt_untracked_compression import _unrecovered_owner
+
+    home = tmp_path / 'batch-home'
+    home.mkdir()
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    authority, connection = _unrecovered_owner(home, 'metadata-batch')
+    with contextlib.ExitStack() as cleanup:
+        cleanup.callback(authority.runner.session_store.close_all_db_handles)
+        if request.param == 'in_memory':
+            backend = cleanup.enter_context(registered_backend_factory(request.param)())
+            authority.persistence = backend.open(ProfileScope(profile_dir=home, name='default'))
+            authority.epoch = authority.persistence.runtime.begin_epoch(instance_id=authority.instance_id)
+        db = authority.persistence
+
+        def reserve(request_id, actor=connection.actor):
+            receipt = stage_local_session(authority, actor, {
+                'request_id': request_id, 'source': 'gui', 'cwd': str(tmp_path), 'model': 'fixture', 'toolsets': []})
+            commit_local_session(db, epoch=authority.epoch, receipt=receipt)
+            return receipt['session_id']
+
+        yield authority, connection, db, reserve, request.param
+
+
+def _metadata_batch_request(ids):
+    return {'id': 'inspect-batch', 'method': 'session.inspect.metadata.batch', 'params': {'session_ids': ids}}
+
+
+def _dispatch_inline(connection, request, monkeypatch):
+    # This path has no socket or timer. Preserve the real wire dispatcher and storage
+    # readers while avoiding an event loop for synchronous store-contract checks.
+    async def run_inline(read, *args):
+        return read(*args)
+
+    with monkeypatch.context() as patch, contextlib.closing(connection.dispatch(request)) as pending:
+        patch.setattr(asyncio, 'to_thread', run_inline)
+        with pytest.raises(StopIteration) as result:
+            pending.send(None)
+        return result.value.value
+
+
+def test_metadata_batch_uses_one_snapshot_during_final_visibility_read(metadata_batch_owner, monkeypatch):
+    authority, connection, db, reserve, backend_name = metadata_batch_owner
+    first, second = reserve('first'), reserve('second')
+    db.sessions.set_archived(first, True)
+    db.sessions.set_archived(second, True)
+    request = _metadata_batch_request([first, second])
+    initial = _dispatch_inline(connection, request, monkeypatch)
+    assert [proof['archived'] for proof in initial['result']['projections']] == [True, True]
+
+    db.sessions.set_archived(second, False)
+    original = db.sessions.visibility_flags
+    read_ids = []
+
+    def change_during_final_read(sid):
+        read_ids.append(sid)
+        if sid == second:
+            # First has already been read. There is no point in this final read at which
+            # both are archived. Independent snapshots would combine old first with new second.
+            db.sessions.set_archived(first, False)
+            db.sessions.set_archived(second, True)
+        return original(sid)
+
+    monkeypatch.setattr(db.sessions, 'visibility_flags', change_during_final_read)
+    final = _dispatch_inline(connection, request, monkeypatch)
+    assert read_ids == [first, second]
+    if backend_name == 'sqlite':
+        assert [proof['archived'] for proof in final['result']['projections']] == [True, False]
+    else:
+        assert final['error']['message'] == 'storage_unavailable'
+    assert (original(first), original(second)) == ((False, False), (True, False))
+    assert not authority.sessions and not connection.subscriptions
+
+
+def test_metadata_batch_authorizes_each_slot_without_content(metadata_batch_owner, monkeypatch):
+    from gateway import session_ancillary, session_policy
+    from gateway.session_contract import SessionRef
+
+    authority, connection, db, reserve, _ = metadata_batch_owner
+    owned = reserve('owned')
+    foreign = reserve('foreign', replace(connection.actor, subject='foreign'))
+    db.sessions.set_archived(owned, True)
+    db.sessions.set_archived(foreign, True)
+    full = _dispatch_inline(connection, _request(SessionRef(authority.profile_id, owned)), monkeypatch)
+    assert 'result' in full, full
+    assert full['result']['archived'] is True and 'control' in full['result']
+    metadata = db.sessions.metadata
+
+    def forbid(*args, **kwargs):
+        pytest.fail('metadata attempted a content read, adoption, or publication')
+
+    def owned_metadata(sid):
+        assert sid == owned
+        return metadata(sid)
+
+    monkeypatch.setattr(session_ancillary, 'control_snapshot_for_target', forbid)
+    monkeypatch.setattr(session_policy, 'restore_policy', forbid)
+    monkeypatch.setattr(db.bindings, 'receipt', forbid)
+    monkeypatch.setattr(db.bindings, 'adopt_untracked_compression', forbid)
+    monkeypatch.setattr(db.sessions, 'list_row', forbid)
+    monkeypatch.setattr(db.sessions, 'get', forbid)
+    monkeypatch.setattr(db.sessions, 'metadata', owned_metadata)
+    result = _dispatch_inline(connection, _metadata_batch_request([foreign, owned, 'absent']), monkeypatch)
+    first, proof, third = result['result']['projections']
+    assert first is third is None
+    assert proof == {
+        'session_id': owned, 'resolved_id': owned, 'lineage': [owned], 'archived': True, 'hidden': False,
+        'profile_id': authority.profile_id, 'instance_id': authority.instance_id,
+        'authority_epoch': authority.epoch, 'revision': metadata(owned).runtime_revision,
+        'execution_generation': metadata(owned).runtime_generation,
+    }
+    assert not authority.sessions and not connection.subscriptions
+
+
+def test_metadata_batch_rejects_invalid_ids_before_reading(metadata_batch_owner, monkeypatch):
+    _, connection, db, _, _ = metadata_batch_owner
+
+    def forbid(*args):
+        pytest.fail('invalid batch opened a snapshot')
+
+    monkeypatch.setattr(db.messages, 'read_snapshot', forbid)
+    for ids in ([], 'exact-id', ['a', 'a'], ['a', True], [' '], ['a' * 257], [str(i) for i in range(17)]):
+        reply = _dispatch_inline(connection, _metadata_batch_request(ids), monkeypatch)
+        assert reply['error']['message'] == 'invalid_params'
+
+
+@pytest.mark.parametrize('failure', ['store', 'epoch'])
+def test_metadata_batch_discards_earlier_proof_on_global_failure(metadata_batch_owner, monkeypatch, failure):
+    from persistence import PermanentStoreError
+
+    _, connection, db, reserve, backend_name = metadata_batch_owner
+    first, second = reserve('first'), reserve('second')
+    db.sessions.set_archived(first, True)
+    visibility = db.sessions.visibility_flags
+    read_ids = []
+
+    def fail_on_second(sid):
+        read_ids.append(sid)
+        if sid == second:
+            if failure == 'store':
+                raise PermanentStoreError('synthetic backend failure')
+            db.runtime.begin_epoch(instance_id='successor')
+        return visibility(sid)
+
+    monkeypatch.setattr(db.sessions, 'visibility_flags', fail_on_second)
+    result = _dispatch_inline(connection, _metadata_batch_request([first, second]), monkeypatch)
+    assert read_ids == [first, second]
+    assert 'result' not in result
+    expected = 'stale_epoch' if failure == 'epoch' and backend_name == 'sqlite' else 'storage_unavailable'
+    assert result['error']['message'] == expected
 
 
 @pytest.mark.asyncio
@@ -254,19 +411,22 @@ async def test_full_inspection_still_refuses_malformed_controls(owner, monkeypat
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('method', ['session.inspect', 'session.inspect.metadata'])
+@pytest.mark.parametrize('method', ['session.inspect', 'session.inspect.metadata', 'session.inspect.metadata.batch'])
 async def test_live_replacement_during_worker_read_refuses_original_generation(owner, monkeypatch, method):
     from gateway import session_ancillary
     from gateway.session_authority import LiveSession
     _, _, authority, connection, ref = owner
     entered, release = threading.Event(), threading.Event()
-    read = session_ancillary._inspect_local
+    batch = method == 'session.inspect.metadata.batch'
+    name = '_inspect_metadata_batch' if batch else '_inspect_local'
+    read = getattr(session_ancillary, name)
     def held(*args):
         entered.set()
         assert release.wait(10), 'test did not release inspection worker'
         return read(*args)
-    monkeypatch.setattr(session_ancillary, '_inspect_local', held)
-    task = asyncio.create_task(connection.dispatch(_request(ref, method=method)))
+    monkeypatch.setattr(session_ancillary, name, held)
+    request = _metadata_batch_request([ref.session_id]) if batch else _request(ref, method=method)
+    task = asyncio.create_task(connection.dispatch(request))
     try:
         assert await asyncio.to_thread(entered.wait, 10)
         old = authority.sessions[ref.session_id]
@@ -337,20 +497,33 @@ async def test_operator_scope_must_come_from_verified_transport_and_never_change
 
 @pytest.mark.platforms('posix')
 @pytest.mark.asyncio
-async def test_database_replacement_during_control_projection_refuses_the_entire_inspection(owner, monkeypatch):
+@pytest.mark.parametrize('projection', ['controls', 'metadata_batch'])
+async def test_database_replacement_during_projection_refuses_the_entire_inspection(owner, monkeypatch, projection):
     from gateway import session_ancillary
     from tests.persistence_sqlite.core.test_same_store_generation import _replace_state_db
     _, _, authority, connection, ref = owner
-    original = session_ancillary.control_snapshot_for_target
+    db = authority.persistence
     replaced = False
-    def replace_after_controls(store, target):
+    def replace_after(read):
+        def replacing(*args):
+            result = read(*args)
+            replace_store()
+            return result
+        return replacing
+
+    def replace_store():
         nonlocal replaced
-        result = original(store, target)
         if not replaced:
             replaced = True
-            _replace_state_db(store.scope.profile_dir, store)
-        return result
-    monkeypatch.setattr(session_ancillary, 'control_snapshot_for_target', replace_after_controls)
-    response = await connection.dispatch(_request(ref))
+            _replace_state_db(db.scope.profile_dir, db)
+
+    if projection == 'metadata_batch':
+        monkeypatch.setattr(db.sessions, 'visibility_flags', replace_after(db.sessions.visibility_flags))
+        request = _metadata_batch_request([ref.session_id])
+    else:
+        monkeypatch.setattr(session_ancillary, 'control_snapshot_for_target',
+                            replace_after(session_ancillary.control_snapshot_for_target))
+        request = _request(ref)
+    response = await connection.dispatch(request)
     assert replaced and response.get('error', {}).get('message') == 'storage_unavailable', response
     assert raw_holder(authority.persistence)._db_replaced

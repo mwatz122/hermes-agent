@@ -44,7 +44,7 @@ class InMemoryStateMetaRepository:
     def get(self, key: str) -> Optional[str]:
         scope = self._backend.scope
         require_key(key)
-        return state_meta_table(self._backend, scope).get(key)
+        return self._backend.scope_store(scope).get("state_meta", {}).get(key)
 
     def set(self, key: str, value: str) -> None:
         scope = self._backend.scope

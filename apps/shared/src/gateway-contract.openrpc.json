@@ -41017,6 +41017,80 @@
         "title": "SessionInspectionMetadata",
         "type": "object"
       },
+      "SessionInspectionMetadataBatch": {
+        "additionalProperties": false,
+        "description": "One store snapshot and authority for all requested IDs.",
+        "properties": {
+          "profile_id": {
+            "title": "Profile Id",
+            "type": "string"
+          },
+          "instance_id": {
+            "title": "Instance Id",
+            "type": "string"
+          },
+          "authority_epoch": {
+            "title": "Authority Epoch",
+            "type": "integer"
+          },
+          "projections": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SessionInspectionMetadata"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Projections",
+            "type": "array"
+          }
+        },
+        "required": [
+          "profile_id",
+          "instance_id",
+          "authority_epoch",
+          "projections"
+        ],
+        "title": "SessionInspectionMetadataBatch",
+        "type": "object"
+      },
+      "SessionInspectionMetadataBatchParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_ids": {
+            "items": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Session Ids",
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "session_ids"
+        ],
+        "title": "SessionInspectionMetadataBatchParams",
+        "type": "object"
+      },
       "SessionInterruptParams": {
         "additionalProperties": false,
         "properties": {
@@ -53073,6 +53147,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/SessionInspectionMetadata"
+        }
+      }
+    },
+    {
+      "name": "session.inspect.metadata.batch",
+      "summary": "Project up to 16 distinct exact local IDs from one consistent store snapshot. Missing, unowned or stale individual subjects yield null slots. Store or authority failure refuses the entire batch. Never loads controls, adopts or restores a route. Discover with session-inspect-metadata-batch-v1.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/SessionInspectionMetadataBatchParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionInspectionMetadataBatch"
         }
       }
     },
