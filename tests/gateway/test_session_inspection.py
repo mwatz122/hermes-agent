@@ -142,7 +142,7 @@ async def test_metadata_inspection_reads_only_visibility_of_the_unadopted_tip(ow
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('case', ['ambiguous', 'invalid-flag', 'corrupt-lineage-marker'])
+@pytest.mark.parametrize('case', ['ambiguous', 'invalid-flag', 'corrupt-lineage-marker', 'unpublished-tip'])
 async def test_metadata_inspection_refuses_unqualified_physical_visibility(owner, monkeypatch, case):
     from tests.gateway.test_local_receipt_untracked_compression import _compact_like_0_22_2
 
@@ -158,6 +158,9 @@ async def test_metadata_inspection_refuses_unqualified_physical_visibility(owner
         db.sessions.set_archived('corrupt-tip', True)
         raw_holder(db)._execute_write(lambda conn: conn.execute(
             "UPDATE sessions SET model_config='invalid JSON' WHERE id='corrupt-tip'"))
+    elif case == 'unpublished-tip':
+        db.sessions.end(ref.session_id, 'compression')
+        db.sessions.set_archived(ref.session_id, True)
     else:
         raw_holder(db)._execute_write(lambda conn: conn.execute(
             'UPDATE sessions SET archived=2 WHERE id=?', (ref.session_id,)))
@@ -165,6 +168,44 @@ async def test_metadata_inspection_refuses_unqualified_physical_visibility(owner
     response = await connection.dispatch(_request(ref, method='session.inspect.metadata'))
     assert response.get('error', {}).get('message') == 'storage_unavailable', response
     assert not authority.sessions
+    if case == 'unpublished-tip':
+        legacy = await connection.dispatch(_request(ref))
+        assert legacy['result']['resolved_id'] == ref.session_id and legacy['result']['archived'] is True
+
+
+@pytest.mark.asyncio
+async def test_metadata_authorizes_from_identity_without_reading_private_policy(owner, monkeypatch):
+    from gateway import session_policy
+
+    _, _, authority, connection, ref = owner
+    db = authority.persistence
+    key = policy_key(ref.session_id)
+    receipt = json.loads(db.state_meta.get(key))
+    receipt['policy'].update(skills_prompt='private synthetic policy', request_json='malformed synthetic JSON')
+    db.state_meta.set(key, json.dumps(receipt))
+    db.sessions.set_archived(ref.session_id, True)
+    authority.sessions.clear()
+    _no_writes(monkeypatch, db)
+    original_actor = connection.actor
+    full = await connection.dispatch(_request(ref))
+    assert full.get('error', {}).get('message') == 'storage_unavailable', full
+    assert full['error']['data']['field'] == 'request_json'
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('metadata inspection must not reconstruct the private launch policy')
+
+    monkeypatch.setattr(session_policy, 'restore_policy', forbidden)
+    monkeypatch.setattr(type(db.bindings), 'receipt', forbidden)
+    connection.actor = replace(original_actor, subject='foreign')
+    with monkeypatch.context() as foreign:
+        foreign.setattr(type(db.sessions), 'metadata', forbidden)
+        denied = await connection.dispatch(_request(ref, method='session.inspect.metadata'))
+    assert denied['error'] == {'code': 4001, 'message': 'permission_denied',
+                               'data': {'reason': 'permission_denied'}}
+    connection.actor = original_actor
+    allowed = await connection.dispatch(_request(ref, method='session.inspect.metadata'))
+    assert allowed['result']['archived'] is True and allowed['result']['resolved_id'] == ref.session_id
+    assert db.state_meta.get(key) == json.dumps(receipt) and not authority.sessions
 
 
 @pytest.mark.asyncio
@@ -173,7 +214,7 @@ async def test_metadata_inspection_refuses_unqualified_physical_visibility(owner
     ('missing', 'not_found'), ('capability', 'permission_denied'), ('foreign_actor', 'permission_denied'),
     ('profile', 'profile_mismatch'), ('selector', 'profile_mismatch'), ('retired', 'runtime_retired'),
     ('epoch', 'stale_epoch'), ('route', 'storage_unavailable'), ('lineage', 'storage_unavailable'),
-    ('policy', 'storage_unavailable'), ('params', 'invalid_params'),
+    ('params', 'invalid_params'),
 ])
 async def test_inspection_refuses_without_adoption_or_ownership_changes(owner, monkeypatch, case, reason, method):
     _, _, authority, connection, ref = owner
