@@ -140,7 +140,7 @@ def _routes(tables: dict[str, Any]) -> dict[str, StoredRoute]:
 
 def routed_entry(tables: dict[str, Any], route: str, tip: str) -> Optional[dict[str, Any]]:
     """``route``'s routing entry while it still targets ``tip``, else None."""
-    stored = _routes(tables).get(route)
+    stored = tables.get("routing", {}).get("", {}).get(route)
     routed = json.loads(stored.text(route)) if stored is not None else None
     return routed if routed is not None and routed["session_id"] == tip else None
 
@@ -208,7 +208,7 @@ def _untracked_steps(handle: Any, scope: ProfileScope, sessions: dict[str, Any],
 
 def adoptable_compression(handle: Any, scope: ProfileScope, tables: dict[str, Any], receipt: dict[str, Any]) -> Optional[tuple[list[str], dict[str, Any]]]:
     """``(steps, routed)`` when every compression step past the tip carries the receipt's route, owner and principal and the route still targets the tip, else None."""
-    sessions = tables.setdefault("sessions", {})
+    sessions = tables.get("sessions", {})
     tip = receipt["entry"]["session_id"]
     children = _untracked_steps(handle, scope, sessions, tip, receipt.get("lineage", [receipt["session_id"]]))
     if not children:
