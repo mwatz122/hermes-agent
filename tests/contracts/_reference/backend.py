@@ -115,10 +115,12 @@ class InMemoryBackend:
             handle = self._handles[scope.hermes_home_key] = InMemoryStore(self, scope)
         return handle
 
-    def scope_store(self, scope: ProfileScope) -> dict[str, Any]:
-        """The mutable namespace of one profile's store, created on first touch; repositories keep their tables under their own keys inside it."""
+    def scope_store(self, scope: ProfileScope, *, create: bool = True) -> dict[str, Any]:
+        """The profile's namespace. With ``create=False``, a miss returns a detached empty namespace."""
         if self._closed:
             raise RuntimeError("backend used after teardown")
+        if not create:
+            return self._scopes.get(scope.hermes_home_key, {})
         return self._scopes.setdefault(scope.hermes_home_key, {})
 
     def replace_store(self, scope: ProfileScope) -> None:
@@ -214,9 +216,9 @@ class InMemoryStore:
                     setattr(repository, name, _serialized(backend, method))
             setattr(self, attribute, repository)
 
-    def scope_store(self, scope: ProfileScope) -> dict[str, Any]:
+    def scope_store(self, scope: ProfileScope, *, create: bool = True) -> dict[str, Any]:
         """The namespace of ``scope``'s store in the backend (the bound scope for every verb)."""
-        return self.backend.scope_store(scope)
+        return self.backend.scope_store(scope, create=create)
 
     def scope_exists(self, scope: ProfileScope) -> bool:
         return self.backend.scope_exists(scope)

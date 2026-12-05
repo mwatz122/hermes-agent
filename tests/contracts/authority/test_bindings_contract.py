@@ -117,6 +117,36 @@ def test_reference_strict_restorable_refusal_leaves_committed_state_unchanged(sc
             assert consistent()
 
 
+@pytest.mark.parametrize("read", ["metadata", "visibility_flags", "current_epoch"])
+@pytest.mark.parametrize("has_row", [False, True], ids=["cold-scope", "no-authority"])
+def test_reference_committed_identity_reads_do_not_initialize_storage(scope_a, scope_b, read, has_row):
+    with open_reference_backend() as backend:
+        sid = SessionId("ordinary")
+        neighbor = backend.open(scope_b)
+        begin(neighbor)
+        neighbor.sessions.create(NewSession(session_id=sid, source="cli"))
+        store = backend.open(scope_a)
+        if has_row:
+            store.sessions.create(NewSession(session_id=sid, source="cli"))
+            store.sessions.set_archived(sid, True)
+            backend.scope_store(scope_a).pop("authority")
+        before = backend._stored_state()
+        with store.messages.read_snapshot() as consistent:
+            if read == "current_epoch":
+                assert store.runtime.current_epoch() is None
+            elif read == "visibility_flags":
+                assert store.sessions.visibility_flags(sid) == ((True, False) if has_row else None)
+            else:
+                metadata = store.sessions.metadata(sid)
+                if has_row:
+                    assert metadata.session_id == sid
+                    assert (metadata.runtime_revision, metadata.runtime_generation) == (0, 0)
+                else:
+                    assert metadata is None
+            assert backend._stored_state() == before
+            assert consistent()
+
+
 def _kwargs(binding: NewSessionBinding) -> dict:
     return {
         "profile_id": binding.profile_id, "principal_id": binding.principal_id, "request_id": binding.request_id,
