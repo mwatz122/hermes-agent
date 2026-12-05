@@ -28,7 +28,7 @@ from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal
 from persistence.core.identity import SessionId
 
-from .._authority import session_runtime
+from .._authority import _AUTHORITY_KEY, session_runtime
 from ..conversation.sessions import _now
 from ..conversation.transcript_store import advance_conversation_generation
 from . import admissions_rows as rows
@@ -74,8 +74,9 @@ class RuntimeMetaMixin:
         return int(self._state().begin_epoch(instance_id))
 
     def current_epoch(self) -> int | None:
-        epoch = self._state().snapshot["epoch"]
-        return epoch or None
+        tables = self._backend.scope_store(self._backend.scope, create=False)
+        state = tables.get(_AUTHORITY_KEY)
+        return None if state is None else state.snapshot["epoch"] or None
 
     def has_mutation_receipt(self, principal_id: str, session_id: str, request_id: str) -> bool:
         for value in (principal_id, session_id, request_id):
