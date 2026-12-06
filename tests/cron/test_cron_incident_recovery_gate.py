@@ -271,15 +271,19 @@ def test_an_interrupted_retained_success_is_still_the_honest_failure(env, monkey
     assert incidents.get_incident(interrupted.failure_incident_id)["state"] == "alerted"
 
 
-def test_an_agent_reply_ending_with_the_line_is_ordinary_and_resolves(env, monkeypatch):
+@pytest.mark.parametrize("stale_flag", [False, True])
+def test_an_agent_reply_ending_with_the_line_is_ordinary_and_resolves(env, monkeypatch, stale_flag):
     """Agent-backed jobs never parse the metadata: the reply is delivered verbatim and resolves."""
     from cron import incidents
     from cron import scheduler
 
     agent_job = {"id": "agent-job", "name": "brief"}
+    if stale_flag:
+        agent_job["_incident_recovery"] = False
     incident_id, _ = incidents.upsert_incident("agent-job", "provider 503")
     reply = f"Daily brief\n{MARKER}"
     content, *_ = scheduler._compose_run_delivery(
         agent_job, success=True, error=None, final_response=reply, output_file=None)
     assert content == reply
     assert incidents.get_incident(incident_id)["state"] == "resolved"
+    assert "_incident_recovery" not in agent_job

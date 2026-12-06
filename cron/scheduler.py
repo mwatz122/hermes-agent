@@ -2820,7 +2820,7 @@ def _compose_run_delivery(
     says the operator was already told, deliver nothing. ``agent_declared``: *error* is the
     agent's own ``[CRON_FAILURE]`` evidence, delivered verbatim."""
     # Popped on every path: a failed or interrupted run ignores it, and it never outlives the run.
-    counts_as_recovery = job.pop("_incident_recovery", True) is not False
+    counts_as_recovery = job.pop("_incident_recovery", True) is not False or not job.get("no_agent")
     err = str(error) if error else ""
     runtime_error = "" if agent_declared else err  # An agent may quote a previous preflight error.
     blocked_config_silent = BLOCKED_CONFIG_SILENT_MARKER in runtime_error
