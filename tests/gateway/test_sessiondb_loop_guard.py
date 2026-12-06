@@ -58,7 +58,7 @@ def recording():
 def _site(record):
     root = os.path.dirname(os.path.abspath(guard.__file__)) + os.sep
     path = record['site'].rsplit(':', 1)[0]
-    return path.removeprefix(root), record['function']
+    return path.removeprefix(root).replace(os.sep, '/'), record['function']
 
 
 def test_guard_is_inert_until_installed(tmp_path):
