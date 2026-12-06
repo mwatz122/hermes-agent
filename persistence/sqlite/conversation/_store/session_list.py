@@ -59,13 +59,11 @@ def project_compression_tips(
             chain = get_compression_chain(db, s["id"])
             if chain and chain[-1] != s["id"]:
                 chain_by_root[s["id"]] = chain
+    tips = {chain[-1] for chain in chain_by_root.values()}
     tip_rows = (
-        _picker_tip_rows(db, {chain[-1] for chain in chain_by_root.values()})
-        if projection is ListProjection.PICKER else _get_session_rich_rows_batch(db,
-            {chain[-1] for chain in chain_by_root.values()}, compact_rows=compact_rows,
-            include_preview=include_preview,
-        ) if chain_by_root else {}
-    )
+        _picker_tip_rows(db, tips) if projection is ListProjection.PICKER
+        else _get_session_rich_rows_batch(db, tips, compact_rows=compact_rows, include_preview=include_preview)
+    ) if tips else {}
     # An untitled tip inherits the nearest titled segment's name, not only the root's: a lineage
     # titled after its first rotation keeps that title on a MIDDLE segment, so the tip read '—'.
     untitled = sorted({i for c in chain_by_root.values() if not (tip_rows.get(c[-1]) or {}).get("title") for i in c[:-1]})
