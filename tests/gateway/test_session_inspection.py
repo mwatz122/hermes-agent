@@ -476,9 +476,9 @@ def test_metadata_final_epoch_read_requires_the_projected_store(owner, monkeypat
             ref.session_id, True, epoch)
 
 
-@pytest.mark.parametrize('batch', [False, True], ids=['single', 'batch'])
+@pytest.mark.parametrize('method', ['session.inspect', 'session.inspect.metadata', 'session.inspect.metadata.batch'])
 @pytest.mark.parametrize('replaced', [False, True], ids=['qualified', 'replaced'])
-def test_metadata_identity_fence_wraps_the_production_handle(owner, monkeypatch, batch, replaced):
+def test_inspection_identity_fence_wraps_the_production_handle(owner, monkeypatch, method, replaced):
     from persistence.sqlite.authority import _runtime_ends
     from persistence_assembly import Persistence
     from tests.fixtures.storage_holder import state_db_replaced_error
@@ -517,7 +517,8 @@ def test_metadata_identity_fence_wraps_the_production_handle(owner, monkeypatch,
 
     monkeypatch.setattr(holder, 'committed_identity_read', observed_fence)
     monkeypatch.setattr(_runtime_ends, 'current_epoch', read_epoch)
-    request = _metadata_batch_request([ref.session_id]) if batch else _request(ref, method='session.inspect.metadata')
+    batch = method == 'session.inspect.metadata.batch'
+    request = _metadata_batch_request([ref.session_id]) if batch else _request(ref, method=method)
     response = _dispatch_inline(connection, request, monkeypatch)
     assert events == ['enter', 'epoch', 'epoch', 'exit']
     if replaced:
@@ -738,15 +739,16 @@ async def test_inspection_refuses_route_move_after_worker_projection(owner, monk
     import gateway.session_ancillary as ancillary
     _, _, authority, connection, ref = owner
     live = authority.sessions[ref.session_id]
-    to_thread = asyncio.to_thread
+    batch = method == 'session.inspect.metadata.batch'
+    name = '_inspect_metadata_batch' if batch else '_inspect_local'
+    read = getattr(ancillary, name)
 
-    async def move_after_read(func, *args, **kwargs):
-        result = await to_thread(func, *args, **kwargs)
+    def move_after_read(*args, **kwargs):
+        result = read(*args, **kwargs)
         live.route += ':moved-after-read'
         return result
 
-    monkeypatch.setattr(ancillary.asyncio, 'to_thread', move_after_read)
-    batch = method == 'session.inspect.metadata.batch'
+    monkeypatch.setattr(ancillary, name, move_after_read)
     response = await connection.dispatch(_metadata_batch_request([ref.session_id]) if batch
                                          else _request(ref, method=method))
     assert response.get('error', {}).get('message') == 'stale_generation', response
