@@ -686,27 +686,39 @@ async def test_live_replacement_during_worker_read_refuses_original_generation(o
 async def test_live_inspection_reads_storage_outside_the_event_stream_lock(owner, monkeypatch, method, moved):
     """The loop takes a live session's event stream lock for every streamed token, so inspection reads
     the store with no in-memory lock held and takes that lock only to compare the live route with the
-    receipt it already read (``persistence.core.io_guard``)."""
-    from persistence.core import io_guard
-    from persistence.core.io_guard import held_sections
+    receipt it already read. Each storage read probes the lock from another thread: a held RLock,
+    whichever thread holds it, refuses a non-blocking acquire there."""
+    import threading
     from persistence.sqlite.authority import _runtime_ends
     _, _, authority, connection, ref = owner
     db = authority.persistence
     live = authority.sessions[ref.session_id]
     receipt = db.bindings.receipt(ref.session_id)
-    monkeypatch.setattr(io_guard, '_mode', 'raise')
     if moved:
         # An in-memory route move (a detach or handoff): the stored receipt still names the old route.
         monkeypatch.setattr(live, 'route', live.route + ':moved')
     route = live.route
     current_epoch, metadata, sections = _runtime_ends.current_epoch, db.sessions.metadata, []
 
+    def stream_lock_held():
+        free = []
+
+        def probe():
+            if live.event_stream.lock.acquire(blocking=False):
+                live.event_stream.lock.release()
+                free.append(True)
+        prober = threading.Thread(target=probe)
+        prober.start()
+        prober.join(10)
+        assert not prober.is_alive()
+        return not free
+
     def read_epoch(held):  # the first read of every verb, and its last
-        sections.append(held_sections())
+        sections.append(stream_lock_held())
         return current_epoch(held)
 
     def read_metadata(sid):
-        sections.append(held_sections())
+        sections.append(stream_lock_held())
         return metadata(sid)
 
     monkeypatch.setattr(_runtime_ends, 'current_epoch', read_epoch)
@@ -715,7 +727,7 @@ async def test_live_inspection_reads_storage_outside_the_event_stream_lock(owner
     batch = method == 'session.inspect.metadata.batch'
     response = await connection.dispatch(_metadata_batch_request([ref.session_id]) if batch
                                           else _request(ref, method=method))
-    assert sections and set(sections) == {()}, sections
+    assert sections and not any(sections), sections
     if moved and not batch:
         assert response.get('error', {}).get('message') == 'stale_generation', response
     else:

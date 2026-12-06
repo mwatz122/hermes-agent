@@ -105,8 +105,8 @@ def _inspect_metadata_batch(authority, actor, store, targets, epoch):
     from persistence_assembly import committed_identity_read
     projections = []
     witness = None
-    # No in-memory lock is held across these reads (persistence.core.io_guard): a live target's
-    # event stream lock covers only its route comparison (_inspection_receipt), one at a time.
+    # No in-memory lock is held across these reads (the loop takes a live session's event stream lock
+    # for every streamed token): a live target's lock covers only its route comparison, one at a time.
     with committed_identity_read(store):
         with store.messages.read_snapshot() as consistent:
             if store.runtime.current_epoch() != epoch:
@@ -138,7 +138,7 @@ def _inspect_local(authority, actor, ref, live, epoch, metadata_only=False):
     from persistence_assembly import committed_identity_read
     store = authority_persistence(authority)
     # Both verbs report authority_epoch, so both keep the projection and its final epoch read on
-    # one physical store. No in-memory lock is held across these reads (persistence.core.io_guard).
+    # one physical store. No in-memory lock is held across these reads (see _inspect_metadata_batch).
     with committed_identity_read(store):
         with store.messages.read_snapshot() as consistent:
             if store.runtime.current_epoch() != epoch:
@@ -196,7 +196,7 @@ def _inspection_receipt(authority, actor, store, sid, live, *, metadata_only=Fal
                 raise AuthorityRefusal('permission_denied')
         if live is not None:
             # In memory only, against the receipt read above: the event stream lock never covers
-            # storage I/O (persistence.core.io_guard; the loop takes it for every streamed token).
+            # storage I/O (the loop takes it for every streamed token).
             with live.event_stream.lock:
                 stale = (live.source is None or live.route != receipt['route']
                          or live.source.to_dict() != entry.origin.to_dict())
