@@ -429,6 +429,66 @@ def test_metadata_final_epoch_read_requires_the_projected_store(owner, monkeypat
             ref.session_id, True, epoch)
 
 
+@pytest.mark.parametrize('batch', [False, True], ids=['single', 'batch'])
+@pytest.mark.parametrize('replaced', [False, True], ids=['qualified', 'replaced'])
+def test_metadata_identity_fence_wraps_the_production_handle(owner, monkeypatch, batch, replaced):
+    from persistence.sqlite.authority import _runtime_ends
+    from persistence_assembly import Persistence
+    from tests.fixtures.storage_holder import state_db_replaced_error
+
+    _, _, authority, connection, ref = owner
+    db = authority.persistence
+    # A served authority holds the assembly's handle, never the backend's own store.
+    assert isinstance(db, Persistence)
+    holder = raw_holder(db)
+    db.sessions.set_archived(ref.session_id, True)
+    authority.sessions.clear()
+    fence, current_epoch = holder.committed_identity_read, _runtime_ends.current_epoch
+    events, depth = [], []
+
+    @contextlib.contextmanager
+    def observed_fence():
+        # Repository verbs fence their own reads too; only the outermost fence is the inspection's.
+        outer = not depth
+        if outer:
+            events.append('enter')
+        depth.append(outer)
+        try:
+            with fence():
+                yield
+        finally:
+            depth.pop()
+        if outer:
+            events.append('exit')
+            if replaced:
+                raise state_db_replaced_error()('replaced after the final epoch read')
+
+    def read_epoch(held):
+        assert held is holder
+        events.append('epoch')
+        return current_epoch(held)
+
+    monkeypatch.setattr(holder, 'committed_identity_read', observed_fence)
+    monkeypatch.setattr(_runtime_ends, 'current_epoch', read_epoch)
+    request = _metadata_batch_request([ref.session_id]) if batch else _request(ref, method='session.inspect.metadata')
+    response = _dispatch_inline(connection, request, monkeypatch)
+    assert events == ['enter', 'epoch', 'epoch', 'exit']
+    if replaced:
+        assert response.get('error', {}).get('message') == 'storage_unavailable', response
+        assert 'result' not in response
+    else:
+        projection = response['result']['projections'][0] if batch else response['result']
+        assert (projection['resolved_id'], projection['archived']) == (ref.session_id, True)
+
+
+def test_metadata_identity_fence_refuses_an_unrecognized_store():
+    from persistence import StoreUnavailable
+    from persistence_assembly import committed_identity_read
+
+    with pytest.raises(StoreUnavailable), committed_identity_read(object()):
+        pytest.fail('an unqualified store was read')
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('case', ['ambiguous', 'invalid-flag', 'corrupt-lineage-marker', 'unpublished-tip'])
 async def test_metadata_inspection_refuses_unqualified_physical_visibility(owner, monkeypatch, case):
