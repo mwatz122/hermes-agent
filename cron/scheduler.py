@@ -2839,8 +2839,17 @@ def _compose_run_delivery(
             ) + _failure_streak_nudge(job)
         else:
             from cron.quota_hold import hold_notice
+            # no_agent: _run_no_agent_job already composed the full redacted alert around this exact
+            # error, and the one-line summary's budget is spent on stderr (which comes first).
+            # Containment keeps an interrupted run's ordinary stdout off this path; script
+            # timeouts keep their dedicated notice.
+            no_agent_alert = bool(
+                job.get("no_agent") and err.strip() and err.strip() in (final_response or "")
+                and not err.lstrip().lower().startswith("script timed out"))
             deliver_content = (
-                _summarize_cron_failure_for_delivery(job, error) + _failure_streak_nudge(job)
+                (final_response.strip() if no_agent_alert
+                 else _summarize_cron_failure_for_delivery(job, error))
+                + _failure_streak_nudge(job)
                 # The one alert on entering a provider-window hold says so (#89376).
                 + hold_notice(job, job.get("_quota_hold_seconds"))
             )
