@@ -283,6 +283,7 @@ def test_bidi_monitor_output_is_sanitized_before_agent(hermes_env, monkeypatch):
     assert "Alice Work" in observed["prompts"][0]
 
 
+@pytest.mark.platforms("posix")
 def test_monitor_script_uses_configured_interpreter(hermes_env, monkeypatch):
     """A monitor script uses the same job-level interpreter as `script`."""
     import stat
@@ -321,6 +322,41 @@ def test_monitor_script_uses_configured_interpreter(hermes_env, monkeypatch):
     assert success is True
     assert error is None
     assert "1" in observed["prompts"][0]
+
+
+@pytest.mark.platforms("windows")
+def test_monitor_script_uses_configured_windows_venv_interpreter(hermes_env, monkeypatch):
+    """Windows: a ``.py`` monitor script runs on the configured venv's ``python.exe``."""
+    import venv
+
+    from cron.jobs import create_job
+    from cron.scheduler import run_job
+
+    venv_dir = hermes_env / "venv"
+    venv.EnvBuilder(with_pip=False).create(venv_dir)
+    interpreter = venv_dir / "Scripts" / "python.exe"
+    _write_script(
+        hermes_env,
+        "mon.py",
+        "import os, sys\n"
+        f"print('VENV_PREFIX_MATCH=' + str(os.path.samefile(sys.prefix, {str(venv_dir)!r})))\n",
+    )
+    job = create_job(
+        prompt="React to the change",
+        schedule="every 5m",
+        monitor_script="mon.py",
+        interpreter=str(interpreter),
+        deliver="local",
+    )
+    observed: dict = {}
+    _install_agent_stubs(monkeypatch, observed)
+
+    success, _, _, error = run_job(job)
+
+    assert success is True
+    assert error is None
+    assert observed["agent_runs"] == 1
+    assert "VENV_PREFIX_MATCH=True" in observed["prompts"][0]
 
 
 def test_unchanged_output_suppresses_agent_run(hermes_env, monkeypatch):

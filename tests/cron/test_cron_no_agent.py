@@ -292,6 +292,7 @@ def test_agent_job_provider_classification_unchanged(error, expected):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.platforms("posix")
 def test_run_job_no_agent_uses_configured_interpreter(hermes_env):
     """A no-agent job's script must run through the configured interpreter.
 
@@ -335,6 +336,45 @@ def test_run_job_no_agent_uses_configured_interpreter(hermes_env):
     assert error is None
     assert final_response == "1"
     assert "1" in doc
+
+
+@pytest.mark.platforms("windows")
+def test_run_job_no_agent_uses_configured_windows_venv_interpreter(hermes_env):
+    """Windows: a no-agent ``.py`` script runs on the configured venv's ``python.exe``.
+
+    The script reports whether its own ``sys.prefix`` is that venv, so a pass proves the
+    selected interpreter ran it rather than merely that some Python succeeded.
+    """
+    import venv
+
+    from cron.jobs import create_job
+    from cron.scheduler import run_job
+
+    venv_dir = hermes_env / "venv"
+    venv.EnvBuilder(with_pip=False).create(venv_dir)
+    interpreter = venv_dir / "Scripts" / "python.exe"
+
+    script_path = hermes_env / "scripts" / "marker.py"
+    script_path.write_text(
+        "import os, sys\n"
+        f"print('VENV_PREFIX_MATCH=' + str(os.path.samefile(sys.prefix, {str(venv_dir)!r})))\n",
+        encoding="utf-8",
+    )
+
+    job = create_job(
+        prompt=None,
+        schedule="every 5m",
+        script="marker.py",
+        no_agent=True,
+        deliver="local",
+        interpreter=str(interpreter),
+    )
+
+    success, doc, final_response, error = run_job(job)
+    assert success is True
+    assert error is None
+    assert final_response == "VENV_PREFIX_MATCH=True"
+    assert "VENV_PREFIX_MATCH=True" in doc
 
 
 def test_a_routed_profile_script_never_receives_a_launch_only_name(hermes_env, monkeypatch):
