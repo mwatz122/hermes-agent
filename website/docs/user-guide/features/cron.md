@@ -625,7 +625,9 @@ cron:
 
 Anything that changes the picture alerts immediately: a *different* error mints
 its own incident and pings at once, and a successful run re-arms the signature
-so the same error after a green run alerts again. If the incident ledger cannot
+so the same error after a green run alerts again (a script-only job can report a
+success that is not a recovery with a final `{"incidentRecovery": false}` line; its
+open incidents then stay as they are). If the incident ledger cannot
 be read, the ping is delivered rather than swallowed.
 
 ```bash
@@ -1104,6 +1106,7 @@ Semantics:
 - **Empty stdout → silent tick**, no delivery. This is the watchdog pattern: "only say something when something is wrong".
 - Non-zero exit or timeout → an error alert is delivered, so a broken watchdog can't fail silently.
 - `{"wakeAgent": false}` on the last line → silent tick (same gate LLM jobs use).
+- Exit 0 with exactly `{"incidentRecovery": false}` as the last line → that line is removed, the rest is handled as above (delivered, or a silent tick), and the job's open [failure incidents](#failure-incidents-alert-once-remind-on-a-cooldown-acknowledge) are left as they are instead of being resolved. Use it when the script succeeded but the problem it reports is still there. The script sees `HERMES_CRON_INCIDENT_RECOVERY=1` when the scheduler reads this line; any other value of the key is removed too but resolves as usual.
 - No tokens, no model, no provider fallback — the job never touches the inference layer.
 
 `.sh` / `.bash` files run under `bash` from `PATH` when available, otherwise `/bin/bash` (important on Windows Git Bash). Anything else runs under the current Python interpreter (`sys.executable`). `script` is always a **file**, never a command line: `--script "echo hi"` is refused at creation (write the command into `~/.hermes/scripts/hi.sh` and pass `hi.sh`). Scripts must resolve inside `$HERMES_HOME/scripts/` — relative names, absolute paths, and `~`-prefixed paths are accepted when the resolved target stays in that directory; paths that escape it are rejected. A Python `script` or `monitor_script` can also pin a user-managed venv (for packages the Hermes runtime doesn't carry) by passing `--interpreter ~/venvs/.../bin/python` at create/edit time — see [Using your own Python environment](../../guides/cron-script-only.md#using-your-own-python-environment). The Hermes-managed venv stays Hermes-owned; nothing is installed or restored automatically. The subprocess environment is sanitized (`_sanitize_subprocess_env`), so provider API credentials and other Hermes-managed secrets are **not** inherited by cron scripts.

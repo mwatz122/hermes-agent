@@ -35,6 +35,37 @@ def _parse_wake_gate(script_output: str) -> bool:
     return not isinstance(gate, dict) or gate.get("wakeAgent", True) is not False
 
 
+def _unique_keys_object(pairs: list) -> dict:
+    """``object_pairs_hook`` that refuses duplicate keys: ``{"k": true, "k": false}`` is malformed,
+    not a last-wins ``false``."""
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate key")
+    return obj
+
+
+def _split_incident_recovery(output: str) -> tuple[str, bool]:
+    """A successful no_agent script's result metadata: ``(output, counts_as_recovery)``.
+
+    The exact final non-empty line ``{"incidentRecovery": false}`` (one key, JSON ``false``) says
+    this success is not recovery evidence: it is removed and the job's open incidents stay as they
+    are. The same singleton with any other value is removed too (raw metadata never reaches chat)
+    but counts as recovery. Anything else — misplaced, extra keys, duplicate keys, not JSON — is
+    ordinary output, returned unchanged, and the run resolves as before.
+    """
+    lines = (output or "").splitlines()
+    idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].strip()), None)
+    if idx is None:
+        return output, True
+    try:
+        meta = json.loads(lines[idx].strip(), object_pairs_hook=_unique_keys_object)
+    except ValueError:  # JSONDecodeError and the duplicate-key refusal
+        return output, True
+    if not isinstance(meta, dict) or set(meta) != {"incidentRecovery"}:
+        return output, True
+    return "\n".join(lines[:idx]).rstrip(), meta["incidentRecovery"] is not False
+
+
 def _prepend_context_block(prompt: str, heading: str, intro: str, body: str) -> str:
     """Prefix ``prompt`` with a fenced ``## heading`` data block."""
     return f"## {heading}\n{intro}\n\n```\n{body}\n```\n\n{prompt}"
