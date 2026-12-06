@@ -76,3 +76,93 @@ def test_blocked_config_notice_says_it_did_not_run_and_will_self_heal():
         final_response="", output_file=None)
     assert blocked is True
     assert "provider credential missing: no key" in text
+
+
+# ── no_agent script failures deliver the composed alert ────────────────────
+
+_SCRIPT_JOB = {"name": "Watchdog", "id": "wd01", "no_agent": True, "deliver": "local",
+               "schedule": {"kind": "interval", "minutes": 5}}
+_SCRIPT_ERROR = (
+    "Script exited with code 1\n"
+    "stderr:\n"
+    "warning: could not replace jobs.json.4242.tmp: " + "bookkeeping " * 20 + "\n"
+    "stdout:\n"
+    "HEALTH: 2 sessions need attention\n"
+    "- session A stalled\n"
+    "- session B awaiting approval"
+)
+
+
+def _incident_db(monkeypatch, tmp_path):
+    from cron import incidents
+    monkeypatch.setattr(incidents, "EXECUTIONS_FILE", tmp_path / "cron" / "executions.db")
+    return incidents
+
+
+def _alert(error=_SCRIPT_ERROR):
+    # The exact shape _run_no_agent_job returns as final_response for a failed script.
+    return f"⚠ Cron watchdog 'Watchdog' script failed\n\n{error}\n\nTime: 2026-12-06 08:00:00"
+
+
+def test_no_agent_failure_delivers_the_whole_composed_alert(monkeypatch, tmp_path):
+    """Non-empty stderr used to spend the 180-character summary; the multi-line report and the
+    streak nudge must both reach the operator, and the failure is still recorded."""
+    inc = _incident_db(monkeypatch, tmp_path)
+    monkeypatch.setattr(scheduler, "load_config", dict)
+    job = dict(_SCRIPT_JOB, failure_streak=2)
+    text, blocked, silent, acked, incident_id = _compose_run_delivery(
+        job, success=False, error=_SCRIPT_ERROR, final_response=_alert(), output_file=None)
+    assert text.startswith("⚠ Cron watchdog 'Watchdog' script failed")
+    assert "- session B awaiting approval" in text and "Time: 2026-12-06" in text
+    assert "failed 3 runs in a row" in text
+    assert (blocked, silent, acked) == (False, False, False)
+    assert incident_id and inc.get_incident(incident_id)["state"] == "detected"
+
+
+def test_no_agent_identical_failure_is_withheld_while_alerted(monkeypatch, tmp_path):
+    _incident_db(monkeypatch, tmp_path)
+    first = _compose_run_delivery(
+        _SCRIPT_JOB, success=False, error=_SCRIPT_ERROR, final_response=_alert(), output_file=None)
+    scheduler._mark_incident_alerted(first[4])
+    text, _, _, acked, incident_id = _compose_run_delivery(
+        _SCRIPT_JOB, success=False, error=_SCRIPT_ERROR, final_response=_alert(), output_file=None)
+    assert (text, acked, incident_id) == ("", True, first[4])
+
+
+def test_no_agent_quiet_recovery_resolves_the_incident(monkeypatch, tmp_path):
+    inc = _incident_db(monkeypatch, tmp_path)
+    _, _, _, _, incident_id = _compose_run_delivery(
+        _SCRIPT_JOB, success=False, error=_SCRIPT_ERROR, final_response=_alert(), output_file=None)
+    text, *_ = _compose_run_delivery(
+        _SCRIPT_JOB, success=True, error=None, final_response=scheduler.SILENT_MARKER,
+        output_file=None)
+    assert text == scheduler.SILENT_MARKER  # silence suppression happens after composition
+    assert inc.get_incident(incident_id)["state"] == "resolved"
+
+
+def test_no_agent_non_alert_failures_keep_the_summary(monkeypatch, tmp_path):
+    """A shutdown-interrupted run carries ordinary stdout, not an alert around its error; a
+    script timeout keeps its dedicated notice."""
+    _incident_db(monkeypatch, tmp_path)
+    interrupted, *_ = _compose_run_delivery(
+        _SCRIPT_JOB, success=False,
+        error="Interrupted by gateway shutdown before the run finished",
+        final_response="a plausible stdout report", output_file=None)
+    assert "plausible stdout" not in interrupted
+    assert interrupted.startswith("⚠️ Cron 'Watchdog' failed: Interrupted by gateway shutdown")
+    timeout_error = "Script timed out after 120s: /scripts/w.sh"
+    timed_out, *_ = _compose_run_delivery(
+        _SCRIPT_JOB, success=False, error=timeout_error,
+        final_response=_alert(timeout_error), output_file=None)
+    assert "its script timed out" in timed_out and "Cron watchdog" not in timed_out
+
+
+def test_no_agent_crash_without_alert_keeps_the_summary(monkeypatch, tmp_path):
+    _incident_db(monkeypatch, tmp_path)
+    sent = []
+    monkeypatch.setattr(scheduler, "_deliver_result",
+                        lambda job, content, **kw: sent.append((content, kw)) or None)
+    monkeypatch.setattr(scheduler, "_origin_unresolved", lambda *a, **k: False)
+    scheduler._deliver_crash_failure(_SCRIPT_JOB, "RuntimeError: boom", adapters=None, loop=None)
+    assert sent and sent[0][0].startswith("⚠️ Cron 'Watchdog' failed: boom")
+    assert sent[0][1]["for_failure"] is True
