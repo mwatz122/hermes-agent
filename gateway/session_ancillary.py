@@ -90,9 +90,10 @@ async def inspect_metadata_batch(connection, ref, params):
 
 
 def _inspect_metadata_batch(authority, actor, store, targets, epoch):
+    from persistence_assembly import committed_identity_read
     projections = []
     witness = None
-    with _metadata_store_identity(store):
+    with committed_identity_read(store):
         with store.messages.read_snapshot() as consistent:
             if store.runtime.current_epoch() != epoch:
                 raise AuthorityRefusal('stale_epoch')
@@ -120,23 +121,12 @@ def _inspect_metadata_batch(authority, actor, store, targets, epoch):
             'authority_epoch': epoch, 'projections': projections}
 
 
-@contextlib.contextmanager
-def _metadata_store_identity(store):
-    """Keep the physical store qualified across the snapshot and the fresh epoch read."""
-    from persistence.sqlite import SQLiteStore, translated
-
-    if isinstance(store, SQLiteStore):
-        with translated(), store.holder().committed_identity_read():
-            yield
-    else:
-        yield  # The in-memory backend has no replaceable backing file.
-
-
 def _inspect_local(authority, actor, ref, live, epoch, metadata_only=False):
     from gateway.session_persistence import authority_persistence
+    from persistence_assembly import committed_identity_read
     store = authority_persistence(authority)
     lock = live.event_stream.lock if live is not None else contextlib.nullcontext()
-    with _metadata_store_identity(store) if metadata_only else contextlib.nullcontext():
+    with committed_identity_read(store) if metadata_only else contextlib.nullcontext():
         with lock, store.messages.read_snapshot() as consistent:
             if store.runtime.current_epoch() != epoch:
                 raise AuthorityRefusal('stale_epoch')
