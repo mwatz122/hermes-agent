@@ -384,6 +384,41 @@ def test_metadata_inspection_checks_durable_epoch_after_projection(owner, monkey
             ref.session_id, True, 7)
 
 
+@pytest.mark.parametrize('advance_epoch', [
+    pytest.param(False, id='same-epoch'),
+    pytest.param(True, id='new-epoch', marks=pytest.mark.requires_wal),
+])
+def test_full_inspection_checks_durable_epoch_after_projection(owner, monkeypatch, advance_epoch):
+    """The full verb reports authority_epoch beside controls, so a takeover its pinned snapshot hid refuses
+    it exactly as it refuses the metadata verb."""
+    _, _, authority, connection, ref = owner
+    db = authority.persistence
+    epoch = authority.epoch
+    authority.sessions.clear()
+    list_row, successors = db.sessions.list_row, []
+
+    def read_row(sid):
+        # The full projection's last read, after its controls.
+        if advance_epoch and not successors:
+            # The writer commits, but this worker's pinned SQLite read still sees the old epoch.
+            successors.append(db.runtime.begin_epoch(instance_id='successor'))
+            assert db.runtime.current_epoch() == epoch
+        return list_row(sid)
+
+    monkeypatch.setattr(db.sessions, 'list_row', read_row)
+    response = _dispatch_inline(connection, _request(ref), monkeypatch)
+    assert authority.epoch == epoch and not authority.sessions and not connection.subscriptions
+    if advance_epoch:
+        assert successors and db.runtime.current_epoch() == successors[0] != epoch
+        assert response.get('error', {}).get('message') == 'stale_epoch', response
+    else:
+        assert db.runtime.current_epoch() == epoch
+        projection = response['result']
+        assert (projection['resolved_id'], projection['authority_epoch'], projection['in_memory']) == (
+            ref.session_id, epoch, False)
+        assert set(projection['control']) >= {'goal', 'loop', 'heartbeat'}
+
+
 @pytest.mark.parametrize('batch', [False, True], ids=['single', 'batch'])
 @pytest.mark.parametrize('replace_file', [
     pytest.param(False, id='same-store'),
@@ -630,6 +665,81 @@ async def test_live_replacement_during_worker_read_refuses_original_generation(o
     finally:
         release.set()
         await task
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('method', ['session.inspect', 'session.inspect.metadata', 'session.inspect.metadata.batch'])
+@pytest.mark.parametrize('moved', [False, True], ids=['same-route', 'moved-route'])
+async def test_live_inspection_reads_storage_outside_the_event_stream_lock(owner, monkeypatch, method, moved):
+    """The loop takes a live session's event stream lock for every streamed token, so inspection reads
+    the store with no in-memory lock held and takes that lock only to compare the live route with the
+    receipt it already read (``persistence.core.io_guard``)."""
+    from persistence.core import io_guard
+    from persistence.core.io_guard import held_sections
+    from persistence.sqlite.authority import _runtime_ends
+    _, _, authority, connection, ref = owner
+    db = authority.persistence
+    live = authority.sessions[ref.session_id]
+    receipt = db.bindings.receipt(ref.session_id)
+    monkeypatch.setattr(io_guard, '_mode', 'raise')
+    if moved:
+        # An in-memory route move (a detach or handoff): the stored receipt still names the old route.
+        monkeypatch.setattr(live, 'route', live.route + ':moved')
+    route = live.route
+    current_epoch, metadata, sections = _runtime_ends.current_epoch, db.sessions.metadata, []
+
+    def read_epoch(held):  # the first read of every verb, and its last
+        sections.append(held_sections())
+        return current_epoch(held)
+
+    def read_metadata(sid):
+        sections.append(held_sections())
+        return metadata(sid)
+
+    monkeypatch.setattr(_runtime_ends, 'current_epoch', read_epoch)
+    monkeypatch.setattr(db.sessions, 'metadata', read_metadata)
+    _no_writes(monkeypatch, db)
+    batch = method == 'session.inspect.metadata.batch'
+    response = await connection.dispatch(_metadata_batch_request([ref.session_id]) if batch
+                                          else _request(ref, method=method))
+    assert sections and set(sections) == {()}, sections
+    if moved and not batch:
+        assert response.get('error', {}).get('message') == 'stale_generation', response
+    else:
+        assert 'result' in response, response
+        result = response['result']
+        if batch:
+            # A stale live route is an indistinguishable null slot, never a whole-batch refusal.
+            assert [p and p['session_id'] for p in result['projections']] == [None if moved else ref.session_id]
+        else:
+            assert result['session_id'] == ref.session_id
+            if method == 'session.inspect':
+                assert result['in_memory'] is True
+    assert authority.sessions[ref.session_id] is live and live.route == route
+    assert db.bindings.receipt(ref.session_id) == receipt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('method', ['session.inspect', 'session.inspect.metadata', 'session.inspect.metadata.batch'])
+async def test_inspection_refuses_route_move_after_worker_projection(owner, monkeypatch, method):
+    """A completed worker proof cannot lend its route identity to a later loop-side route move."""
+    import gateway.session_ancillary as ancillary
+    _, _, authority, connection, ref = owner
+    live = authority.sessions[ref.session_id]
+    to_thread = asyncio.to_thread
+
+    async def move_after_read(func, *args, **kwargs):
+        result = await to_thread(func, *args, **kwargs)
+        live.route += ':moved-after-read'
+        return result
+
+    monkeypatch.setattr(ancillary.asyncio, 'to_thread', move_after_read)
+    batch = method == 'session.inspect.metadata.batch'
+    response = await connection.dispatch(_metadata_batch_request([ref.session_id]) if batch
+                                         else _request(ref, method=method))
+    assert response.get('error', {}).get('message') == 'stale_generation', response
+    assert authority.sessions[ref.session_id] is live
+    assert not connection.subscriptions
 
 
 @pytest.mark.asyncio

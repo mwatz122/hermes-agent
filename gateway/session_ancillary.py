@@ -5,7 +5,6 @@ and ``process.kill`` stop only processes ``process.list`` projects for the sessi
 reconciles only the requesting profile's MCP servers; ``file.attach`` stages for one owned session.
 """
 import asyncio
-import contextlib
 from functools import partial
 from pathlib import Path
 import sys
@@ -53,11 +52,13 @@ async def inspect_session(connection, ref, params, *, metadata_only=False):
     if 'session:read' not in actor.capabilities:
         raise AuthorityRefusal('permission_denied')
     live, epoch = authority.sessions.get(ref.session_id), authority.epoch
+    live_identity = _inspection_live_identity(live)
     result = await asyncio.to_thread(_inspect_local, authority, actor, ref, live, epoch, metadata_only)
     # Retirement/replacement can run while the worker reads: a prior live generation never
     # lends its identity to a replacement. A cold read never publishes or pins a LiveSession.
     require_serving(authority)
-    if authority.epoch != epoch or authority.sessions.get(ref.session_id) is not live:
+    if (authority.epoch != epoch or authority.sessions.get(ref.session_id) is not live
+            or _inspection_live_identity(live) != live_identity):
         raise AuthorityRefusal('stale_generation')
     return result
 
@@ -81,35 +82,46 @@ async def inspect_metadata_batch(connection, ref, params):
     if 'session:read' not in actor.capabilities:
         raise AuthorityRefusal('permission_denied')
     targets = tuple((sid, authority.sessions.get(sid)) for sid in ids)
+    live_identities = tuple(_inspection_live_identity(live) for _, live in targets)
     epoch, store = authority.epoch, authority.persistence
     result = await asyncio.to_thread(_inspect_metadata_batch, authority, actor, store, targets, epoch)
     require_serving(authority)
     if (authority.epoch != epoch or authority.persistence is not store
-            or any(authority.sessions.get(sid) is not live for sid, live in targets)):
+            or any(authority.sessions.get(sid) is not live
+                   or _inspection_live_identity(live) != identity
+                   for (sid, live), identity in zip(targets, live_identities))):
         raise AuthorityRefusal('stale_generation')
     return result
+
+
+def _inspection_live_identity(live):
+    """Capture only in-memory routing state; never read storage under the event lock."""
+    if live is None:
+        return None
+    with live.event_stream.lock:
+        return live.route, live.source.to_dict() if live.source is not None else None
 
 
 def _inspect_metadata_batch(authority, actor, store, targets, epoch):
     from persistence_assembly import committed_identity_read
     projections = []
     witness = None
+    # No in-memory lock is held across these reads (persistence.core.io_guard): a live target's
+    # event stream lock covers only its route comparison (_inspection_receipt), one at a time.
     with committed_identity_read(store):
         with store.messages.read_snapshot() as consistent:
             if store.runtime.current_epoch() != epoch:
                 raise AuthorityRefusal('stale_epoch')
             for sid, live in targets:
-                # Keep the per-live route check without holding multiple event stream locks.
-                with live.event_stream.lock if live is not None else contextlib.nullcontext():
-                    try:
-                        proof = _inspection_projection(authority, actor, store, sid, live, epoch, metadata_only=True)
-                    except AuthorityRefusal as exc:
-                        if exc.reason not in {'not_found', 'permission_denied', 'stale_generation'}:
-                            raise  # in particular storage_unavailable invalidates every slot
-                        proof = None
-                    if proof is not None:
-                        witness = sid
-                    projections.append(proof)
+                try:
+                    proof = _inspection_projection(authority, actor, store, sid, live, epoch, metadata_only=True)
+                except AuthorityRefusal as exc:
+                    if exc.reason not in {'not_found', 'permission_denied', 'stale_generation'}:
+                        raise  # in particular storage_unavailable invalidates every slot
+                    proof = None
+                if proof is not None:
+                    witness = sid
+                projections.append(proof)
             # Only an authorized subject can be the witness. An all-null batch certifies nothing.
             if witness is not None and store.sessions.metadata(witness) is None:
                 raise AuthorityRefusal('storage_unavailable')
@@ -126,9 +138,10 @@ def _inspect_local(authority, actor, ref, live, epoch, metadata_only=False):
     from gateway.session_persistence import authority_persistence
     from persistence_assembly import committed_identity_read
     store = authority_persistence(authority)
-    lock = live.event_stream.lock if live is not None else contextlib.nullcontext()
-    with committed_identity_read(store) if metadata_only else contextlib.nullcontext():
-        with lock, store.messages.read_snapshot() as consistent:
+    # Both verbs report authority_epoch, so both keep the projection and its final epoch read on
+    # one physical store. No in-memory lock is held across these reads (persistence.core.io_guard).
+    with committed_identity_read(store):
+        with store.messages.read_snapshot() as consistent:
             if store.runtime.current_epoch() != epoch:
                 raise AuthorityRefusal('stale_epoch')
             projection = _inspection_projection(authority, actor, store, ref.session_id, live, epoch,
@@ -139,7 +152,7 @@ def _inspect_local(authority, actor, ref, live, epoch, metadata_only=False):
             if not consistent():
                 raise AuthorityRefusal('storage_unavailable')
         # As in the batch read, a pinned snapshot can hide a durable authority takeover.
-        if metadata_only and store.runtime.current_epoch() != epoch:
+        if store.runtime.current_epoch() != epoch:
             raise AuthorityRefusal('stale_epoch')
     return projection
 
@@ -182,9 +195,14 @@ def _inspection_receipt(authority, actor, store, sid, live, *, metadata_only=Fal
             receipt, entry = restorable_receipt(authority, sid)
             if not same_owner(receipt['principal_id'], actor.subject) and 'session:operator' not in actor.capabilities:
                 raise AuthorityRefusal('permission_denied')
-        if live is not None and (live.source is None or live.route != receipt['route']
-                                 or live.source.to_dict() != entry.origin.to_dict()):
-            raise AuthorityRefusal('stale_generation')
+        if live is not None:
+            # In memory only, against the receipt read above: the event stream lock never covers
+            # storage I/O (persistence.core.io_guard; the loop takes it for every streamed token).
+            with live.event_stream.lock:
+                stale = (live.source is None or live.route != receipt['route']
+                         or live.source.to_dict() != entry.origin.to_dict())
+            if stale:
+                raise AuthorityRefusal('stale_generation')
         target = store.sessions.metadata(entry.session_id)
         if target is None:
             raise AuthorityRefusal('not_found')
