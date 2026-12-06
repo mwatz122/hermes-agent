@@ -92,51 +92,64 @@ async def inspect_metadata_batch(connection, ref, params):
 def _inspect_metadata_batch(authority, actor, store, targets, epoch):
     projections = []
     witness = None
-    with store.messages.read_snapshot() as consistent:
+    with _metadata_store_identity(store):
+        with store.messages.read_snapshot() as consistent:
+            if store.runtime.current_epoch() != epoch:
+                raise AuthorityRefusal('stale_epoch')
+            for sid, live in targets:
+                # Keep the per-live route check without holding multiple event stream locks.
+                with live.event_stream.lock if live is not None else contextlib.nullcontext():
+                    try:
+                        proof = _inspection_projection(authority, actor, store, sid, live, epoch, metadata_only=True)
+                    except AuthorityRefusal as exc:
+                        if exc.reason not in {'not_found', 'permission_denied', 'stale_generation'}:
+                            raise  # in particular storage_unavailable invalidates every slot
+                        proof = None
+                    if proof is not None:
+                        witness = sid
+                    projections.append(proof)
+            # Only an authorized subject can be the witness. An all-null batch certifies nothing.
+            if witness is not None and store.sessions.metadata(witness) is None:
+                raise AuthorityRefusal('storage_unavailable')
+            if not consistent():
+                raise AuthorityRefusal('storage_unavailable')
+        # A new authority may acquire the store during a pinned snapshot of its predecessor.
         if store.runtime.current_epoch() != epoch:
             raise AuthorityRefusal('stale_epoch')
-        for sid, live in targets:
-            # Keep the per-live route check without holding multiple event stream locks.
-            with live.event_stream.lock if live is not None else contextlib.nullcontext():
-                try:
-                    proof = _inspection_projection(authority, actor, store, sid, live, epoch, metadata_only=True)
-                except AuthorityRefusal as exc:
-                    if exc.reason not in {'not_found', 'permission_denied', 'stale_generation'}:
-                        raise  # in particular storage_unavailable invalidates every slot
-                    proof = None
-                if proof is not None:
-                    witness = sid
-                projections.append(proof)
-        # The same committed-identity generation fence as the single read, after all targets.
-        # Only an authorized subject can be the witness. An all-null batch certifies nothing.
-        if witness is not None and store.sessions.metadata(witness) is None:
-            raise AuthorityRefusal('storage_unavailable')
-        if not consistent():
-            raise AuthorityRefusal('storage_unavailable')
-    # A new authority may acquire the store during a pinned snapshot of its predecessor.
-    if store.runtime.current_epoch() != epoch:
-        raise AuthorityRefusal('stale_epoch')
     return {'profile_id': authority.profile_id, 'instance_id': authority.instance_id,
             'authority_epoch': epoch, 'projections': projections}
+
+
+@contextlib.contextmanager
+def _metadata_store_identity(store):
+    """Keep the physical store qualified across the snapshot and the fresh epoch read."""
+    from persistence.sqlite import SQLiteStore, translated
+
+    if isinstance(store, SQLiteStore):
+        with translated(), store.holder().committed_identity_read():
+            yield
+    else:
+        yield  # The in-memory backend has no replaceable backing file.
 
 
 def _inspect_local(authority, actor, ref, live, epoch, metadata_only=False):
     from gateway.session_persistence import authority_persistence
     store = authority_persistence(authority)
     lock = live.event_stream.lock if live is not None else contextlib.nullcontext()
-    with lock, store.messages.read_snapshot() as consistent:
-        if store.runtime.current_epoch() != epoch:
+    with _metadata_store_identity(store) if metadata_only else contextlib.nullcontext():
+        with lock, store.messages.read_snapshot() as consistent:
+            if store.runtime.current_epoch() != epoch:
+                raise AuthorityRefusal('stale_epoch')
+            projection = _inspection_projection(authority, actor, store, ref.session_id, live, epoch,
+                                                metadata_only=metadata_only)
+            # The pin vouches for transactional consistency, not that the database path still
+            # names its inode. Fence the entire projection after its last read too.
+            store.sessions.metadata(ref.session_id)
+            if not consistent():
+                raise AuthorityRefusal('storage_unavailable')
+        # As in the batch read, a pinned snapshot can hide a durable authority takeover.
+        if metadata_only and store.runtime.current_epoch() != epoch:
             raise AuthorityRefusal('stale_epoch')
-        projection = _inspection_projection(authority, actor, store, ref.session_id, live, epoch,
-                                            metadata_only=metadata_only)
-        # The pin vouches for transactional consistency, not that the database path still
-        # names its inode. Fence the entire projection after its last read too.
-        store.sessions.metadata(ref.session_id)
-        if not consistent():
-            raise AuthorityRefusal('storage_unavailable')
-    # As in the batch read, a pinned snapshot can hide a durable authority takeover.
-    if metadata_only and store.runtime.current_epoch() != epoch:
-        raise AuthorityRefusal('stale_epoch')
     return projection
 
 

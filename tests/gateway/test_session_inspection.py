@@ -396,6 +396,51 @@ def test_metadata_inspection_checks_durable_epoch_after_projection(owner, monkey
             ref.session_id, True, 7)
 
 
+@pytest.mark.parametrize('batch', [False, True], ids=['single', 'batch'])
+@pytest.mark.parametrize('replace_file', [
+    pytest.param(False, id='same-store'),
+    pytest.param(True, id='replaced-store', marks=[pytest.mark.platforms('posix'), pytest.mark.requires_wal]),
+])
+def test_metadata_final_epoch_read_requires_the_projected_store(owner, monkeypatch, batch, replace_file):
+    from persistence.sqlite.authority import _runtime_ends
+    from tests.persistence_sqlite.core.test_same_store_generation import _replace_state_db
+
+    _, _, authority, connection, ref = owner
+    db = authority.persistence
+    holder = raw_holder(db)
+    db.sessions.set_archived(ref.session_id, True)
+    authority.sessions.clear()
+    epoch = authority.epoch
+    current_epoch = _runtime_ends.current_epoch
+    observed = []
+
+    def read_epoch(held):
+        assert held is holder
+        if observed:
+            # The projection and its last identity check are done. Replace the
+            # path before the final SELECT, which still has the old WAL reader.
+            assert held._pinned_read_conn() is None
+            if replace_file:
+                _replace_state_db(db.scope.profile_dir, db)
+        elif replace_file:
+            assert held._pinned_read_conn() is not None
+        observed.append(current_epoch(held))
+        return observed[-1]
+
+    monkeypatch.setattr(_runtime_ends, 'current_epoch', read_epoch)
+    request = _metadata_batch_request([ref.session_id]) if batch else _request(ref, method='session.inspect.metadata')
+    response = _dispatch_inline(connection, request, monkeypatch)
+    assert observed == [epoch, epoch] and authority.epoch == epoch and authority.persistence is db
+    assert not authority.sessions and not connection.subscriptions
+    if replace_file:
+        assert response.get('error', {}).get('message') == 'storage_unavailable', response
+        assert 'result' not in response and holder._db_replaced
+    else:
+        projection = response['result']['projections'][0] if batch else response['result']
+        assert (projection['resolved_id'], projection['archived'], projection['authority_epoch']) == (
+            ref.session_id, True, epoch)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('case', ['ambiguous', 'invalid-flag', 'corrupt-lineage-marker', 'unpublished-tip'])
 async def test_metadata_inspection_refuses_unqualified_physical_visibility(owner, monkeypatch, case):
