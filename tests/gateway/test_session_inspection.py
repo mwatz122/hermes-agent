@@ -235,3 +235,72 @@ async def test_database_replacement_during_control_projection_refuses_the_entire
     response = await connection.dispatch(_request(ref))
     assert replaced and response.get('error', {}).get('message') == 'storage_unavailable', response
     assert raw_holder(authority.persistence)._db_replaced
+
+
+@pytest.mark.asyncio
+async def test_live_inspection_waiting_on_the_writer_leaves_the_session_event_lock_free(owner, monkeypatch):
+    """Regression for agent-home#1511: with no pooled reader (ceiling or read-only store) the worker's
+    state.db reads wait on the writer lock, and the owner loop takes the event lock synchronously."""
+    from gateway import session_ancillary
+    _, _, authority, connection, ref = owner
+    holder = raw_holder(authority.persistence)
+    live = authority.sessions[ref.session_id]
+    worker, waiting = set(), threading.Event()
+    read, checkout = session_ancillary._inspect_local, holder._checkout_read_conn
+    def tracked(*args):
+        worker.add(threading.get_ident())
+        return read(*args)
+    def exhausted():
+        if threading.get_ident() not in worker:
+            return checkout()
+        waiting.set()
+        return None  # the inspection degrades to the writer connection under its lock
+    monkeypatch.setattr(session_ancillary, '_inspect_local', tracked)
+    monkeypatch.setattr(holder, '_checkout_read_conn', exhausted)
+    holder._lock.acquire()  # a commit in flight
+    task = asyncio.create_task(connection.dispatch(_request(ref)))
+    try:
+        assert await asyncio.to_thread(waiting.wait, 10)
+        free = live.event_stream.lock.acquire(blocking=False)
+        if free:
+            live.event_stream.lock.release()
+        assert free, 'inspection holds the session event lock while it waits on the writer'
+        live.event_stream.watermark()  # loop-side event-lock work completes
+        assert not task.done()
+    finally:
+        holder._lock.release()
+    response = await task
+    assert 'result' in response, response
+    assert response['result']['in_memory'] is True and response['result']['session_id'] == ref.session_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('move', ['route', 'source', 'replacement'])
+async def test_live_identity_moved_after_the_receipt_check_refuses_the_inspection(owner, monkeypatch, move):
+    from gateway import session_ancillary
+    from gateway.session_authority import LiveSession
+    from gateway.session_detached import detach
+    _, _, authority, connection, ref = owner
+    live = authority.sessions[ref.session_id]
+    entered, release = threading.Event(), threading.Event()
+    original = session_ancillary.control_snapshot_for_target
+    def held(store, target):
+        entered.set()
+        assert release.wait(10), 'test did not release inspection worker'
+        return original(store, target)
+    monkeypatch.setattr(session_ancillary, 'control_snapshot_for_target', held)
+    task = asyncio.create_task(connection.dispatch(_request(ref)))
+    try:
+        assert await asyncio.to_thread(entered.wait, 10)
+        if move == 'route':
+            detach(authority, live, ref.session_id)
+        elif move == 'source':
+            live.source = replace(live.source, chat_name='moved')
+        else:
+            authority.sessions[ref.session_id] = LiveSession(live.source, live.route)
+        release.set()
+        response = await task
+        assert response.get('error', {}).get('message') == 'stale_generation', response
+    finally:
+        release.set()
+        await task
