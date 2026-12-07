@@ -72,10 +72,10 @@ def _inspect_local(authority, actor, ref, live, identity, epoch):
         with store.messages.read_snapshot() as consistent:
             if store.runtime.current_epoch() != epoch:
                 raise AuthorityRefusal('stale_epoch')
+            receipt, target = _inspection_receipt(authority, actor, ref, store, identity)
             root = store.sessions.metadata(ref.session_id)
             if root is None:
                 raise AuthorityRefusal('not_found')
-            receipt, target = _inspection_receipt(authority, actor, ref, identity)
             # Controls follow the read-only validated compression projection, never the stored
             # receipt's stale tip and never another conversation now using its old route.
             control = control_snapshot_for_target(store, target.session_id)
@@ -98,18 +98,27 @@ def _inspect_local(authority, actor, ref, live, identity, epoch):
             'ended_at': target.ended_at, 'in_memory': live is not None, 'control': control}
 
 
-def _inspection_receipt(authority, actor, ref, identity):
+def _inspection_receipt(authority, actor, ref, store, identity):
     from gateway.owner_identity import same_owner
     from gateway.session_local_recovery import restorable_receipt
-    from gateway.session_persistence import authority_persistence
     try:
-        receipt, entry = restorable_receipt(authority, ref.session_id)
-        if not same_owner(receipt['principal_id'], actor.subject) and 'session:operator' not in actor.capabilities:
+        # Authorize from the stored receipt's principal before judging its route, entry or lineage or
+        # reading any session row: a caller the receipt does not name learns nothing about them.
+        try:
+            principal = store.bindings.receipt(ref.session_id).principal_id
+        except AuthorityRefusal:
+            # No principal to authorize against: refused either way, with the reason an absent id had.
+            if store.sessions.metadata(ref.session_id) is None:
+                raise AuthorityRefusal('not_found') from None
+            raise
+        if not same_owner(principal, actor.subject) and 'session:operator' not in actor.capabilities:
             raise AuthorityRefusal('permission_denied')
+        # Same pinned snapshot as the principal read above.
+        receipt, entry = restorable_receipt(authority, ref.session_id)
         if identity is not None and (identity[1] is None or identity[0] != receipt['route']
                                      or identity[1].to_dict() != entry.origin.to_dict()):
             raise AuthorityRefusal('stale_generation')
-        target = authority_persistence(authority).sessions.metadata(entry.session_id)
+        target = store.sessions.metadata(entry.session_id)
         if target is None:
             raise AuthorityRefusal('not_found')
         return receipt, target

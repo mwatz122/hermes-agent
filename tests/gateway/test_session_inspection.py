@@ -411,3 +411,57 @@ def test_metadata_identity_fence_refuses_an_unrecognized_store():
 
     with pytest.raises(StoreUnavailable), committed_identity_read(object()):
         pytest.fail('an unqualified store was read')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('receipt_case', ['intact', 'route', 'lineage', 'policy'])
+async def test_full_inspection_authorizes_the_receipt_principal_before_reading_session_rows(
+        owner, monkeypatch, receipt_case):
+    """A caller the receipt does not name is refused before any session row, entry, route or lineage is
+    read or judged; a damaged receipt it does not own reads as unowned, not as storage it may probe."""
+    from gateway import session_local_recovery
+    _, _, authority, connection, ref = owner
+    db = authority.persistence
+    if receipt_case != 'intact':
+        receipt = json.loads(db.state_meta.get(policy_key(ref.session_id)))
+        receipt[receipt_case] = {'route': 'foreign-route', 'lineage': ['foreign'], 'policy': {}}[receipt_case]
+        db.state_meta.set(policy_key(ref.session_id), json.dumps(receipt))
+    authority.sessions.clear()
+    connection.actor = replace(connection.actor, subject='foreign')
+    reads = []
+
+    def unread(name):
+        def refused(*args, **kwargs):
+            reads.append(name)
+            raise AssertionError(f'{name} read before the receipt principal was authorized')
+        return refused
+
+    monkeypatch.setattr(db.sessions, 'metadata', unread('sessions.metadata'))
+    monkeypatch.setattr(db.sessions, 'list_row', unread('sessions.list_row'))
+    monkeypatch.setattr(session_local_recovery, 'restorable_receipt', unread('restorable_receipt'))
+    _no_writes(monkeypatch, db)
+    response = await connection.dispatch(_request(ref))
+    assert response.get('error', {}).get('message') == 'permission_denied', response
+    assert reads == [] and authority.sessions == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('subject', ['owner', 'foreign'])
+async def test_full_inspection_of_a_row_without_a_receipt_names_no_owner(owner, monkeypatch, subject):
+    """No stored principal exists to authorize, so owner and stranger get the same refusal; an absent id
+    stays not_found for both."""
+    _, _, authority, connection, ref = owner
+    db = authority.persistence
+    raw_holder(db)._write_sql('DELETE FROM state_meta WHERE key = ?', (policy_key(ref.session_id),))
+    assert db.state_meta.get(policy_key(ref.session_id)) is None
+    assert db.sessions.metadata(ref.session_id) is not None
+    authority.sessions.clear()
+    if subject == 'foreign':
+        connection.actor = replace(connection.actor, subject='foreign')
+    _no_writes(monkeypatch, db)
+    response = await connection.dispatch(_request(ref))
+    assert response.get('error', {}).get('message') == 'storage_unavailable', response
+    absent = await connection.dispatch(_request(ref, session_id='absent'))
+    assert absent.get('error', {}).get('message') == 'not_found', absent
+    assert authority.sessions == {}
+
