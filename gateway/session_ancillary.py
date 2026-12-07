@@ -5,7 +5,6 @@ and ``process.kill`` stop only processes ``process.list`` projects for the sessi
 reconciles only the requesting profile's MCP servers; ``file.attach`` stages for one owned session.
 """
 import asyncio
-import contextlib
 from functools import partial
 from pathlib import Path
 import sys
@@ -49,26 +48,31 @@ async def inspect_session(connection, ref, params):
     if 'session:read' not in actor.capabilities:
         raise AuthorityRefusal('permission_denied')
     live, epoch = authority.sessions.get(ref.session_id), authority.epoch
-    result = await asyncio.to_thread(_inspect_local, authority, actor, ref, live, epoch)
+    # The loop moves a conversation's route and source (detach, route publication, adoption)
+    # without its event lock, so the worker judges this snapshot and the loop re-fences it below.
+    identity = (live.route, live.source) if live is not None else None
+    result = await asyncio.to_thread(_inspect_local, authority, actor, ref, live, identity, epoch)
     # Retirement/replacement can run while the worker reads: a prior live generation never
     # lends its identity to a replacement. A cold read never publishes or pins a LiveSession.
     require_serving(authority)
-    if authority.epoch != epoch or authority.sessions.get(ref.session_id) is not live:
+    if (authority.epoch != epoch or authority.sessions.get(ref.session_id) is not live
+            or (live is not None and (live.route != identity[0] or live.source is not identity[1]))):
         raise AuthorityRefusal('stale_generation')
     return result
 
 
-def _inspect_local(authority, actor, ref, live, epoch):
+def _inspect_local(authority, actor, ref, live, identity, epoch):
     from gateway.session_persistence import authority_persistence
     store = authority_persistence(authority)
-    lock = live.event_stream.lock if live is not None else contextlib.nullcontext()
-    with lock, store.messages.read_snapshot() as consistent:
+    # Never under the session's event lock: the loop takes it synchronously for every published
+    # frame, and these reads can wait on the writer (no pooled reader, or a read-only store).
+    with store.messages.read_snapshot() as consistent:
         if store.runtime.current_epoch() != epoch:
             raise AuthorityRefusal('stale_epoch')
         root = store.sessions.metadata(ref.session_id)
         if root is None:
             raise AuthorityRefusal('not_found')
-        receipt, target = _inspection_receipt(authority, actor, ref, live)
+        receipt, target = _inspection_receipt(authority, actor, ref, identity)
         # Controls follow the read-only validated compression projection, never the stored
         # receipt's stale tip and never another conversation now using its old route.
         control = control_snapshot_for_target(store, target.session_id)
@@ -88,7 +92,7 @@ def _inspect_local(authority, actor, ref, live, epoch):
                 'ended_at': target.ended_at, 'in_memory': live is not None, 'control': control}
 
 
-def _inspection_receipt(authority, actor, ref, live):
+def _inspection_receipt(authority, actor, ref, identity):
     from gateway.owner_identity import same_owner
     from gateway.session_local_recovery import restorable_receipt
     from gateway.session_persistence import authority_persistence
@@ -96,8 +100,8 @@ def _inspection_receipt(authority, actor, ref, live):
         receipt, entry = restorable_receipt(authority, ref.session_id)
         if not same_owner(receipt['principal_id'], actor.subject) and 'session:operator' not in actor.capabilities:
             raise AuthorityRefusal('permission_denied')
-        if live is not None and (live.source is None or live.route != receipt['route']
-                                 or live.source.to_dict() != entry.origin.to_dict()):
+        if identity is not None and (identity[1] is None or identity[0] != receipt['route']
+                                     or identity[1].to_dict() != entry.origin.to_dict()):
             raise AuthorityRefusal('stale_generation')
         target = authority_persistence(authority).sessions.metadata(entry.session_id)
         if target is None:
