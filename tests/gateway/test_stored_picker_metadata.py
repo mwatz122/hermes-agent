@@ -101,6 +101,7 @@ def _seed(store, authority, connection, kind):
 
 
 @pytest.mark.asyncio
+@pytest.mark.requires_wal  # committed metadata reads use a pooled WAL reader beside the held writer
 @pytest.mark.parametrize('kind', ['legacy', 'legacy-model', 'legacy-foreign-profile', 'legacy-foreign-owner',
                                  'compressed', 'canonical-live', 'canonical-retired'])
 async def test_picker_finishes_before_blocked_accounting_and_keeps_every_wire_field(tmp_path, monkeypatch, kind):
@@ -138,7 +139,8 @@ async def test_picker_finishes_before_blocked_accounting_and_keeps_every_wire_fi
         changes = holder._conn.total_changes
         started = time.monotonic()
         pending = asyncio.create_task(_list(connection))
-        done, _ = await asyncio.wait([pending], timeout=4)
+        # Well inside the writer's 90 s hold: finishing at all proves it never waited for the writer.
+        done, _ = await asyncio.wait([pending], timeout=30)
         assert pending in done, 'picker waited for blocked accounting instead of committed metadata'
         assert await pending == baseline
         assert store.sessions.metadata(sid).model == 'm'

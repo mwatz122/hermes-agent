@@ -6,6 +6,7 @@ import sqlite3
 import threading
 
 import hermes_yaml as yaml
+import pytest
 
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_holder import raw_holder
@@ -72,6 +73,7 @@ def test_a_delete_journal_store_is_not_pinned_and_any_write_makes_it_inconsisten
         store.close()
 
 
+@pytest.mark.requires_wal  # a DELETE-journal snapshot is not pinned (test above)
 def test_state_meta_obeys_snapshot_and_ordinary_reads_see_latest_commit(tmp_path):
     with open_persistence(profile_scope(home=tmp_path)) as store:
         store.state_meta.set('loop:s1', 'before')

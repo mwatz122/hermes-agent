@@ -271,7 +271,17 @@ async def test_live_inspection_waiting_on_the_writer_leaves_the_session_event_lo
         return None  # the inspection degrades to the writer connection under its lock
     monkeypatch.setattr(session_ancillary, '_inspect_local', tracked)
     monkeypatch.setattr(holder, '_checkout_read_conn', exhausted)
-    holder._lock.acquire()  # a commit in flight
+    held, release = threading.Event(), threading.Event()
+
+    def commit_in_flight():
+        # Off the loop thread: loop-side store work during the probe would wait here, never self-deadlock.
+        with holder._lock:
+            held.set()
+            release.wait(30)
+
+    writer = threading.Thread(target=commit_in_flight, name='inspection-writer-hold')
+    writer.start()
+    assert held.wait(10)
     task = asyncio.create_task(connection.dispatch(_request(ref)))
     try:
         assert await asyncio.to_thread(waiting.wait, 10)
@@ -282,8 +292,10 @@ async def test_live_inspection_waiting_on_the_writer_leaves_the_session_event_lo
         live.event_stream.watermark()  # loop-side event-lock work completes
         assert not task.done()
     finally:
-        holder._lock.release()
-    response = await task
+        release.set()
+        writer.join(15)
+        response = await task  # joined on every path, so a failed probe leaves no pending dispatch
+    assert not writer.is_alive()
     assert 'result' in response, response
     assert response['result']['in_memory'] is True and response['result']['session_id'] == ref.session_id
 

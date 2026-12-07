@@ -330,8 +330,10 @@ async def test_a_restore_with_nothing_to_adopt_checks_the_stored_entry_once(tmp_
                                                                  'cwd': str(tmp_path), 'model': 'm', 'toolsets': []})
         from gateway.session_persistence import authority_persistence
         sessions = authority_persistence(authority).sessions
-        reads, metadata = [], sessions.metadata
+        reads, metadata, get_session = [], sessions.metadata, sessions.get
         monkeypatch.setattr(sessions, 'metadata', lambda sid, *a, **k: reads.append(sid) or metadata(sid, *a, **k))
+        # A flushing full read of the entry counts too: the check stays one committed-metadata read.
+        monkeypatch.setattr(sessions, 'get', lambda sid, *a, **k: reads.append(('get', sid)) or get_session(sid, *a, **k))
         assert restore_local_session(authority, ref.session_id) == ref
         assert reads == [ref.session_id]
     finally:
