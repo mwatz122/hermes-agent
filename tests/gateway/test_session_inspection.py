@@ -4,6 +4,7 @@ The real dispatcher and isolated SQLite store exercise the read boundary, includ
 replacement while a worker is reading. No model, live gateway or external profile is used.
 """
 import asyncio
+import contextlib
 import json
 from dataclasses import replace
 import threading
@@ -38,6 +39,19 @@ def _no_writes(monkeypatch, db):
     monkeypatch.setattr(raw_holder(db), '_execute_write', refused)
     monkeypatch.setattr(raw_holder(db), 'flush_for_read', refused)
 
+
+
+def _dispatch_inline(connection, request, monkeypatch):
+    # This path has no socket or timer. Preserve the real wire dispatcher and storage
+    # readers while avoiding an event loop for synchronous store-contract checks.
+    async def run_inline(read, *args):
+        return read(*args)
+
+    with monkeypatch.context() as patch, contextlib.closing(connection.dispatch(request)) as pending:
+        patch.setattr(asyncio, 'to_thread', run_inline)
+        with pytest.raises(StopIteration) as result:
+            pending.send(None)
+        return result.value.value
 
 @pytest.mark.asyncio
 async def test_cold_inspection_projects_unadopted_lineage_controls_and_visibility(owner, monkeypatch):
@@ -304,3 +318,96 @@ async def test_live_identity_moved_after_the_receipt_check_refuses_the_inspectio
     finally:
         release.set()
         await task
+
+
+@pytest.mark.parametrize('advance_epoch', [
+    pytest.param(False, id='same-epoch'),
+    pytest.param(True, id='new-epoch', marks=pytest.mark.requires_wal),
+])
+def test_full_inspection_checks_durable_epoch_after_projection(owner, monkeypatch, advance_epoch):
+    """The full verb reports authority_epoch beside controls, so a takeover its pinned snapshot hid refuses
+    it exactly as it refuses the metadata verb."""
+    _, _, authority, connection, ref = owner
+    db = authority.persistence
+    epoch = authority.epoch
+    authority.sessions.clear()
+    list_row, successors = db.sessions.list_row, []
+
+    def read_row(sid):
+        # The full projection's last read, after its controls.
+        if advance_epoch and not successors:
+            # The writer commits, but this worker's pinned SQLite read still sees the old epoch.
+            successors.append(db.runtime.begin_epoch(instance_id='successor'))
+            assert db.runtime.current_epoch() == epoch
+        return list_row(sid)
+
+    monkeypatch.setattr(db.sessions, 'list_row', read_row)
+    response = _dispatch_inline(connection, _request(ref), monkeypatch)
+    assert authority.epoch == epoch and not authority.sessions and not connection.subscriptions
+    if advance_epoch:
+        assert successors and db.runtime.current_epoch() == successors[0] != epoch
+        assert response.get('error', {}).get('message') == 'stale_epoch', response
+    else:
+        assert db.runtime.current_epoch() == epoch
+        projection = response['result']
+        assert (projection['resolved_id'], projection['authority_epoch'], projection['in_memory']) == (
+            ref.session_id, epoch, False)
+        assert set(projection['control']) >= {'goal', 'loop', 'heartbeat'}
+
+
+@pytest.mark.parametrize('replaced', [False, True], ids=['qualified', 'replaced'])
+def test_inspection_identity_fence_wraps_the_production_handle(owner, monkeypatch, replaced):
+    from persistence.sqlite.authority import _runtime_ends
+    from persistence_assembly import Persistence
+    from tests.fixtures.storage_holder import state_db_replaced_error
+
+    _, _, authority, connection, ref = owner
+    db = authority.persistence
+    # A served authority holds the assembly's handle, never the backend's own store.
+    assert isinstance(db, Persistence)
+    holder = raw_holder(db)
+    db.sessions.set_archived(ref.session_id, True)
+    authority.sessions.clear()
+    fence, current_epoch = holder.committed_identity_read, _runtime_ends.current_epoch
+    events, depth = [], []
+
+    @contextlib.contextmanager
+    def observed_fence():
+        # Repository verbs fence their own reads too; only the outermost fence is the inspection's.
+        outer = not depth
+        if outer:
+            events.append('enter')
+        depth.append(outer)
+        try:
+            with fence():
+                yield
+        finally:
+            depth.pop()
+        if outer:
+            events.append('exit')
+            if replaced:
+                raise state_db_replaced_error()('replaced after the final epoch read')
+
+    def read_epoch(held):
+        assert held is holder
+        events.append('epoch')
+        return current_epoch(held)
+
+    monkeypatch.setattr(holder, 'committed_identity_read', observed_fence)
+    monkeypatch.setattr(_runtime_ends, 'current_epoch', read_epoch)
+    response = _dispatch_inline(connection, _request(ref), monkeypatch)
+    assert events == ['enter', 'epoch', 'epoch', 'exit']
+    if replaced:
+        assert response.get('error', {}).get('message') == 'storage_unavailable', response
+        assert 'result' not in response
+    else:
+        projection = response['result']
+        assert (projection['resolved_id'], projection['archived']) == (ref.session_id, True)
+
+
+def test_metadata_identity_fence_refuses_an_unrecognized_store():
+    from persistence import StoreUnavailable
+    from persistence_assembly import committed_identity_read
+
+    with pytest.raises(StoreUnavailable), committed_identity_read(object()):
+        pytest.fail('an unqualified store was read')
