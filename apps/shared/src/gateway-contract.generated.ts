@@ -5680,6 +5680,27 @@ export interface StoredTranscriptRow {
   truncated?: boolean | null
   [key: string]: unknown
 }
+export interface CanonicalSessionParams {
+  profile?: string | null
+  session_id: string
+}
+/** One read generation of a canonical local receipt, its current segment and persisted controls. This snapshot grants no input/control authority. Revision and generation belong to the logical session; archive/hidden/end flags and controls belong to ``resolved_id``. */
+export interface SessionInspection {
+  session_id: string
+  profile_id: string
+  instance_id: string
+  authority_epoch: number
+  revision: number
+  execution_generation: number
+  resolved_id: string
+  lineage: string[]
+  source: string
+  archived: boolean
+  hidden: boolean
+  ended_at: number | null
+  in_memory: boolean
+  control: SessionControlSnapshot
+}
 /** Open: the plugin's handler owns every other key. ``session_id`` names the session the call acts in and passes that session's authorization first. */
 export interface PluginRpcParams {
   session_id?: string | null
@@ -7289,6 +7310,8 @@ export interface CanonicalRpcMethods {
   'session.export': { params: SessionExportParams; result: SessionExportResult }
   /** Frozen launch policy projection of one local session. */
   'session.info': { params: CanonicalSessionInfoParams; result: CanonicalSessionInfo }
+  /** Atomic read-only identity, lineage, visibility flags and persisted controls of an exact receipt-backed local session, including a closed or retired one. Never restores a route, adopts compression, subscribes a viewer or changes input ownership. Other session kinds or invalid receipts refuse. Discover with session-inspect-v1. */
+  'session.inspect': { params: CanonicalSessionParams; result: SessionInspection }
   'session.interrupt': { params: CanonicalControlParams; result: CanonicalSessionHandle }
   'session.list': { params: CanonicalListParams; result: CanonicalListResult }
   /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import). */
@@ -7354,6 +7377,7 @@ export const CANONICAL_RPC_METHODS = [
   'session.events.since',
   'session.export',
   'session.info',
+  'session.inspect',
   'session.interrupt',
   'session.list',
   'session.mutate',

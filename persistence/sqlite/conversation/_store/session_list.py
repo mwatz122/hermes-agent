@@ -2,13 +2,52 @@
 
 
 from __future__ import annotations
+from enum import Enum
 from typing import Any
 from persistence.sqlite.conversation._store.compression import get_compression_chain
 from persistence.sqlite.conversation._store.portability import _get_session_rich_rows_batch
 from persistence.sqlite.conversation._store.sql_common import _id_chunks, _placeholders
+from persistence.sqlite.conversation._store.sql_common import _sql_preview_raw, _sql_session_last_active
+from persistence.sqlite._state.common import _shape_preview
 
 
-def project_compression_tips(db, sessions: list[dict[str, Any]], compact_rows: bool) -> list[dict[str, Any]]:
+class ListProjection(Enum):
+    RICH = 'rich'
+    COMPACT = 'compact'
+    PICKER = 'picker'
+
+
+PICKER_COLUMNS = (
+    'id', 'source', 'user_id', 'session_key', 'chat_id', 'chat_type', 'thread_id', 'display_name',
+    'origin_json', 'profile_name', 'transport_profile', 'title', 'model', 'started_at', 'ended_at',
+    'end_reason', 'message_count', 'git_branch', 'pinned', 'runtime_revision', 'runtime_generation',
+)
+
+
+def picker_columns(alias='s'):
+    return ', '.join(f'{alias}.{column}' for column in PICKER_COLUMNS)
+
+
+def picker_metadata(db, session_id):
+    """Current physical metadata, independent of queued usage and prompt/tool storage."""
+    row = db._read_one(f'SELECT {picker_columns()} FROM sessions s WHERE s.id = ?', (session_id,))
+    return dict(row) if row is not None else None
+
+
+def _picker_tip_rows(db, session_ids):
+    rows = {}
+    for chunk in _id_chunks(sorted(session_ids)):
+        rows.update((row['id'], dict(row)) for row in db._read_all(
+            f'SELECT {picker_columns()}, '
+            f'{_sql_session_last_active("s")} AS last_active, {_sql_preview_raw()} '
+            f'FROM sessions s WHERE s.id IN ({_placeholders(chunk)})', chunk))
+    for row in rows.values():
+        row['preview'] = _shape_preview(row.pop('_preview_raw', ''))
+    return rows
+
+
+def project_compression_tips(db, sessions: list[dict[str, Any]], compact_rows: bool,
+                             *, projection: ListProjection | None = None) -> list[dict[str, Any]]:
     """Replace each compression root's surfaced fields with its live tip's (root ``started_at`` kept
     for stable ordering), one batched query. ``_lineage_ids`` carries every chain id (a tile may
     hold a MIDDLE segment's id)."""
@@ -19,7 +58,8 @@ def project_compression_tips(db, sessions: list[dict[str, Any]], compact_rows: b
             if chain and chain[-1] != s["id"]:
                 chain_by_root[s["id"]] = chain
     tip_rows = (
-        _get_session_rich_rows_batch(db,
+        _picker_tip_rows(db, {chain[-1] for chain in chain_by_root.values()})
+        if projection is ListProjection.PICKER else _get_session_rich_rows_batch(db,
             {chain[-1] for chain in chain_by_root.values()}, compact_rows=compact_rows,
         ) if chain_by_root else {}
     )

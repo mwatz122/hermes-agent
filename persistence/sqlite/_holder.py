@@ -1067,7 +1067,7 @@ class StoreHolder:
             return any(
                 _stat_db_file_identity(Path(base + suffix)) != ident for suffix, ident in recorded.items()
             )
-        if not self._wal_active:  # no sidecar generation to lose; keep /proc off the hot path
+        if not self._wal_active and not self.read_only:  # a mode=ro connection can also hold WAL mappings
             return False
         if sys.platform.startswith("linux"):
             watched = _watched_sqlite_sidecar_paths(self.db_path)
@@ -1138,6 +1138,38 @@ class StoreHolder:
         if self._db_wal_generation_lost:
             raise DeletedWalGenerationError(_DELETED_WAL_GENERATION_MSG)
         self._halt_if_db_generation_changed()
+
+    def _check_committed_identity_generation(self) -> None:
+        """Probe the file without the writer mutex; settle an observed refusal under that mutex.
+
+        An unlocked sidecar stat only requests a locked recheck: a clean close can unlink them
+        temporarily, so it must never latch WAL loss. Healthy reads with unchanged recorded
+        sidecars remain independent of the accounting writer. An unrecorded WAL needs the
+        existing locked descriptor probe before it can establish a generation. Read-only holders
+        also own WAL mappings, despite never enabling the writer's _wal_active flag.
+        """
+        replaced = self._db_file_was_replaced()
+        sidecars = self._db_sidecar_identity
+        wal_changed = (self._wal_active or self.read_only) and (not sidecars or any(
+            _stat_db_file_identity(Path(os.fspath(self.db_path) + suffix)) != identity
+            for suffix, identity in sidecars.items()))
+        if (replaced or wal_changed or self._db_replaced or self._db_wal_generation_lost or self._db_corrupt
+                or storage_state(self.db_path) == STORAGE_CORRUPT):
+            with self._lock:
+                self._raise_if_db_corrupt(storage=True)
+                if replaced and not self._db_replaced:
+                    self._db_replaced = True  # retain the observed mismatch even if the path changes again
+                    self._halt_if_db_generation_changed()  # synchronized quarantine and close protection
+                self._raise_if_db_replaced()
+
+    @contextmanager
+    def committed_identity_read(self) -> Iterator[None]:
+        """Fence a committed identity projection against replacement before and during its reads."""
+        self._check_committed_identity_generation()
+        try:
+            yield
+        finally:
+            self._check_committed_identity_generation()
 
     @classmethod
     def _is_structural_corruption_error(cls, exc: BaseException) -> bool:
@@ -1423,8 +1455,11 @@ class StoreHolder:
     # ── Meta key/value (scheduler bookkeeping) ──
 
     def get_meta(self, key: str) -> Optional[str]:
-        """Read state_meta[key] on self._lock (not _read_ctx): fts_rebuild_step reads progress before its
-        write transaction and a WAL reader would not see it."""
+        """Honor an explicit read snapshot; otherwise read on the writer mutex so FTS maintenance
+        sees its progress before a write transaction (an independent WAL reader would not)."""
+        if self._pinned_read_conn() is not None:
+            row = self._read_one("SELECT value FROM state_meta WHERE key = ?", (key,))
+            return None if row is None else row[0]
         with self._lock:
             row = self._conn.execute("SELECT value FROM state_meta WHERE key = ?", (key,)).fetchone()
         return None if row is None else row[0]

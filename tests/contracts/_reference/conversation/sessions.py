@@ -10,6 +10,7 @@ Retirement fencing: the delete verbs commit through the scope's shared :class:`A
 from __future__ import annotations
 
 import copy
+from dataclasses import fields
 import hashlib
 import json
 import threading
@@ -33,6 +34,7 @@ from persistence.conversation.sessions import (
     NewSession,
     SessionExists,
     SessionLineageKind,
+    SessionMetadata,
     SessionRecord,
     bound_activity_description,
     is_corrupt_model_config,
@@ -629,6 +631,11 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         scope = self._backend.scope
         row = self._table(scope).get(session_id)
         return None if row is None else self._record(scope, row)
+
+    def metadata(self, session_id: SessionId) -> Optional[SessionMetadata]:
+        row = self.get(session_id)
+        return None if row is None else SessionMetadata(**{
+            field.name: getattr(row, field.name) for field in fields(SessionMetadata)})
 
     def records_created_surface(self) -> bool:
         return True
