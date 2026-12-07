@@ -63,47 +63,62 @@ async def inspect_session(connection, ref, params):
 
 def _inspect_local(authority, actor, ref, live, identity, epoch):
     from gateway.session_persistence import authority_persistence
+    from persistence_assembly import committed_identity_read
     store = authority_persistence(authority)
     # Never under the session's event lock: the loop takes it synchronously for every published
     # frame, and these reads can wait on the writer (no pooled reader, or a read-only store).
-    with store.messages.read_snapshot() as consistent:
+    # The projection reports authority_epoch, so it and its final epoch read stay on one physical store.
+    with committed_identity_read(store):
+        with store.messages.read_snapshot() as consistent:
+            if store.runtime.current_epoch() != epoch:
+                raise AuthorityRefusal('stale_epoch')
+            receipt, target = _inspection_receipt(authority, actor, ref, store, identity)
+            root = store.sessions.metadata(ref.session_id)
+            if root is None:
+                raise AuthorityRefusal('not_found')
+            # Controls follow the read-only validated compression projection, never the stored
+            # receipt's stale tip and never another conversation now using its old route.
+            control = control_snapshot_for_target(store, target.session_id)
+            visibility = store.sessions.list_row(target.session_id)
+            if visibility is None:
+                raise AuthorityRefusal('not_found')
+            # The pin vouches for transactional consistency, not that the database path still
+            # names its inode. Fence the entire projection after controls and visibility too.
+            store.sessions.metadata(ref.session_id)
+            if not consistent():
+                raise AuthorityRefusal('storage_unavailable')
+        # A pinned snapshot can hide a durable authority takeover committed during the projection.
         if store.runtime.current_epoch() != epoch:
             raise AuthorityRefusal('stale_epoch')
-        root = store.sessions.metadata(ref.session_id)
-        if root is None:
-            raise AuthorityRefusal('not_found')
-        receipt, target = _inspection_receipt(authority, actor, ref, identity)
-        # Controls follow the read-only validated compression projection, never the stored
-        # receipt's stale tip and never another conversation now using its old route.
-        control = control_snapshot_for_target(store, target.session_id)
-        visibility = store.sessions.list_row(target.session_id)
-        if visibility is None:
-            raise AuthorityRefusal('not_found')
-        # The pin vouches for transactional consistency, not that the database path still
-        # names its inode. Fence the entire projection after controls and visibility too.
-        store.sessions.metadata(ref.session_id)
-        if not consistent():
-            raise AuthorityRefusal('storage_unavailable')
-        return {'session_id': ref.session_id, 'profile_id': authority.profile_id,
-                'instance_id': authority.instance_id, 'authority_epoch': epoch,
-                'revision': root.runtime_revision, 'execution_generation': root.runtime_generation,
-                'resolved_id': target.session_id, 'lineage': receipt['lineage'],
-                'source': target.source, 'archived': visibility.archived, 'hidden': visibility.hidden,
-                'ended_at': target.ended_at, 'in_memory': live is not None, 'control': control}
+    return {'session_id': ref.session_id, 'profile_id': authority.profile_id,
+            'instance_id': authority.instance_id, 'authority_epoch': epoch,
+            'revision': root.runtime_revision, 'execution_generation': root.runtime_generation,
+            'resolved_id': target.session_id, 'lineage': receipt['lineage'],
+            'source': target.source, 'archived': visibility.archived, 'hidden': visibility.hidden,
+            'ended_at': target.ended_at, 'in_memory': live is not None, 'control': control}
 
 
-def _inspection_receipt(authority, actor, ref, identity):
+def _inspection_receipt(authority, actor, ref, store, identity):
     from gateway.owner_identity import same_owner
     from gateway.session_local_recovery import restorable_receipt
-    from gateway.session_persistence import authority_persistence
     try:
-        receipt, entry = restorable_receipt(authority, ref.session_id)
-        if not same_owner(receipt['principal_id'], actor.subject) and 'session:operator' not in actor.capabilities:
+        # Authorize from the stored receipt's principal before judging its route, entry or lineage or
+        # reading any session row: a caller the receipt does not name learns nothing about them.
+        try:
+            principal = store.bindings.receipt(ref.session_id).principal_id
+        except AuthorityRefusal:
+            # No principal to authorize against: refused either way, with the reason an absent id had.
+            if store.sessions.metadata(ref.session_id) is None:
+                raise AuthorityRefusal('not_found') from None
+            raise
+        if not same_owner(principal, actor.subject) and 'session:operator' not in actor.capabilities:
             raise AuthorityRefusal('permission_denied')
+        # Same pinned snapshot as the principal read above.
+        receipt, entry = restorable_receipt(authority, ref.session_id)
         if identity is not None and (identity[1] is None or identity[0] != receipt['route']
                                      or identity[1].to_dict() != entry.origin.to_dict()):
             raise AuthorityRefusal('stale_generation')
-        target = authority_persistence(authority).sessions.metadata(entry.session_id)
+        target = store.sessions.metadata(entry.session_id)
         if target is None:
             raise AuthorityRefusal('not_found')
         return receipt, target

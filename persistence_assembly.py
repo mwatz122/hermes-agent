@@ -8,6 +8,7 @@ use. Every handle releases its reference on ``close``; the last release of a pro
 store. ``storage_health``, ``store_exists`` and ``store_location`` answer for a profile without opening its store; ``live_stores`` lends a handle on
 every store the process holds open. ``open_store_admin``
 and ``open_profile_repair`` open the physical admin capability, or answer ``AdminUnsupported`` on a backend without it.
+``committed_identity_read`` fences an identity projection against a replacement of the store a handle reads.
 Only this module names a backend package: callers branch on ``capabilities``, never on a provider name.
 """
 
@@ -21,7 +22,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional
 
-from persistence import ProfileScope, StorageHealth
+from persistence import PersistenceCapabilities, ProfileScope, StorageHealth, StoreUnavailable
 from persistence.core.admin import PHYSICAL_ADMIN, AdminUnsupported, ProfileRepairAdmin, StoreAdmin
 from persistence.core.backend import PersistenceStore
 
@@ -29,6 +30,7 @@ __all__ = [
     "Persistence",
     "close_all_stores",
     "close_stores_under",
+    "committed_identity_read",
     "live_stores",
     "open_persistence",
     "open_persistence_reader",
@@ -257,6 +259,25 @@ def open_persistence_reader(target: str | Path, *, patience_s: Optional[float] =
 
     with Persistence(scope, read_only=True, bind=bind, release=release) as handle:
         yield handle
+
+
+@contextmanager
+def committed_identity_read(store: Any) -> Iterator[None]:
+    """Keep ``store`` (a handle, or a backend's own store) on the physical store it projects from, before its reads and
+    again after them: a replacement of that store raises ``StoreReplaced``. A backend that does not declare
+    ``reopen_durability`` holds nothing a replacement could supersede. Any other store is refused with
+    ``StoreUnavailable`` rather than read unqualified."""
+    from persistence.sqlite import SQLiteStore, translated
+
+    bound = store._bound_store() if isinstance(store, Persistence) else store
+    capabilities = getattr(bound, "capabilities", None)
+    if isinstance(bound, SQLiteStore):
+        with translated(), bound.holder().committed_identity_read():
+            yield
+    elif isinstance(capabilities, PersistenceCapabilities) and not capabilities.reopen_durability:
+        yield
+    else:
+        raise StoreUnavailable(f"no committed identity fence for {type(bound).__name__}")
 
 
 def _admin_door(provider: str, stores: Mapping[str, Path], read_only: bool, open_admin: Callable[[Any], Any]) -> Any:

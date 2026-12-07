@@ -4,6 +4,7 @@ The real dispatcher and isolated SQLite store exercise the read boundary, includ
 replacement while a worker is reading. No model, live gateway or external profile is used.
 """
 import asyncio
+import contextlib
 import json
 from dataclasses import replace
 import threading
@@ -38,6 +39,19 @@ def _no_writes(monkeypatch, db):
     monkeypatch.setattr(raw_holder(db), '_execute_write', refused)
     monkeypatch.setattr(raw_holder(db), 'flush_for_read', refused)
 
+
+
+def _dispatch_inline(connection, request, monkeypatch):
+    # This path has no socket or timer. Preserve the real wire dispatcher and storage
+    # readers while avoiding an event loop for synchronous store-contract checks.
+    async def run_inline(read, *args):
+        return read(*args)
+
+    with monkeypatch.context() as patch, contextlib.closing(connection.dispatch(request)) as pending:
+        patch.setattr(asyncio, 'to_thread', run_inline)
+        with pytest.raises(StopIteration) as result:
+            pending.send(None)
+        return result.value.value
 
 @pytest.mark.asyncio
 async def test_cold_inspection_projects_unadopted_lineage_controls_and_visibility(owner, monkeypatch):
@@ -257,7 +271,17 @@ async def test_live_inspection_waiting_on_the_writer_leaves_the_session_event_lo
         return None  # the inspection degrades to the writer connection under its lock
     monkeypatch.setattr(session_ancillary, '_inspect_local', tracked)
     monkeypatch.setattr(holder, '_checkout_read_conn', exhausted)
-    holder._lock.acquire()  # a commit in flight
+    held, release = threading.Event(), threading.Event()
+
+    def commit_in_flight():
+        # Off the loop thread: loop-side store work during the probe would wait here, never self-deadlock.
+        with holder._lock:
+            held.set()
+            release.wait(30)
+
+    writer = threading.Thread(target=commit_in_flight, name='inspection-writer-hold')
+    writer.start()
+    assert held.wait(10)
     task = asyncio.create_task(connection.dispatch(_request(ref)))
     try:
         assert await asyncio.to_thread(waiting.wait, 10)
@@ -268,8 +292,10 @@ async def test_live_inspection_waiting_on_the_writer_leaves_the_session_event_lo
         live.event_stream.watermark()  # loop-side event-lock work completes
         assert not task.done()
     finally:
-        holder._lock.release()
-    response = await task
+        release.set()
+        writer.join(15)
+        response = await task  # joined on every path, so a failed probe leaves no pending dispatch
+    assert not writer.is_alive()
     assert 'result' in response, response
     assert response['result']['in_memory'] is True and response['result']['session_id'] == ref.session_id
 
@@ -304,3 +330,150 @@ async def test_live_identity_moved_after_the_receipt_check_refuses_the_inspectio
     finally:
         release.set()
         await task
+
+
+@pytest.mark.parametrize('advance_epoch', [
+    pytest.param(False, id='same-epoch'),
+    pytest.param(True, id='new-epoch', marks=pytest.mark.requires_wal),
+])
+def test_full_inspection_checks_durable_epoch_after_projection(owner, monkeypatch, advance_epoch):
+    """The full verb reports authority_epoch beside controls, so a takeover its pinned snapshot hid refuses
+    it exactly as it refuses the metadata verb."""
+    _, _, authority, connection, ref = owner
+    db = authority.persistence
+    epoch = authority.epoch
+    authority.sessions.clear()
+    list_row, successors = db.sessions.list_row, []
+
+    def read_row(sid):
+        # The full projection's last read, after its controls.
+        if advance_epoch and not successors:
+            # The writer commits, but this worker's pinned SQLite read still sees the old epoch.
+            successors.append(db.runtime.begin_epoch(instance_id='successor'))
+            assert db.runtime.current_epoch() == epoch
+        return list_row(sid)
+
+    monkeypatch.setattr(db.sessions, 'list_row', read_row)
+    response = _dispatch_inline(connection, _request(ref), monkeypatch)
+    assert authority.epoch == epoch and not authority.sessions and not connection.subscriptions
+    if advance_epoch:
+        assert successors and db.runtime.current_epoch() == successors[0] != epoch
+        assert response.get('error', {}).get('message') == 'stale_epoch', response
+    else:
+        assert db.runtime.current_epoch() == epoch
+        projection = response['result']
+        assert (projection['resolved_id'], projection['authority_epoch'], projection['in_memory']) == (
+            ref.session_id, epoch, False)
+        assert set(projection['control']) >= {'goal', 'loop', 'heartbeat'}
+
+
+@pytest.mark.parametrize('replaced', [False, True], ids=['qualified', 'replaced'])
+def test_inspection_identity_fence_wraps_the_production_handle(owner, monkeypatch, replaced):
+    from persistence.sqlite.authority import _runtime_ends
+    from persistence_assembly import Persistence
+    from tests.fixtures.storage_holder import state_db_replaced_error
+
+    _, _, authority, connection, ref = owner
+    db = authority.persistence
+    # A served authority holds the assembly's handle, never the backend's own store.
+    assert isinstance(db, Persistence)
+    holder = raw_holder(db)
+    db.sessions.set_archived(ref.session_id, True)
+    authority.sessions.clear()
+    fence, current_epoch = holder.committed_identity_read, _runtime_ends.current_epoch
+    events, depth = [], []
+
+    @contextlib.contextmanager
+    def observed_fence():
+        # Repository verbs fence their own reads too; only the outermost fence is the inspection's.
+        outer = not depth
+        if outer:
+            events.append('enter')
+        depth.append(outer)
+        try:
+            with fence():
+                yield
+        finally:
+            depth.pop()
+        if outer:
+            events.append('exit')
+            if replaced:
+                raise state_db_replaced_error()('replaced after the final epoch read')
+
+    def read_epoch(held):
+        assert held is holder
+        events.append('epoch')
+        return current_epoch(held)
+
+    monkeypatch.setattr(holder, 'committed_identity_read', observed_fence)
+    monkeypatch.setattr(_runtime_ends, 'current_epoch', read_epoch)
+    response = _dispatch_inline(connection, _request(ref), monkeypatch)
+    assert events == ['enter', 'epoch', 'epoch', 'exit']
+    if replaced:
+        assert response.get('error', {}).get('message') == 'storage_unavailable', response
+        assert 'result' not in response
+    else:
+        projection = response['result']
+        assert (projection['resolved_id'], projection['archived']) == (ref.session_id, True)
+
+
+def test_metadata_identity_fence_refuses_an_unrecognized_store():
+    from persistence import StoreUnavailable
+    from persistence_assembly import committed_identity_read
+
+    with pytest.raises(StoreUnavailable), committed_identity_read(object()):
+        pytest.fail('an unqualified store was read')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('receipt_case', ['intact', 'route', 'lineage', 'policy'])
+async def test_full_inspection_authorizes_the_receipt_principal_before_reading_session_rows(
+        owner, monkeypatch, receipt_case):
+    """A caller the receipt does not name is refused before any session row, entry, route or lineage is
+    read or judged; a damaged receipt it does not own reads as unowned, not as storage it may probe."""
+    from gateway import session_local_recovery
+    _, _, authority, connection, ref = owner
+    db = authority.persistence
+    if receipt_case != 'intact':
+        receipt = json.loads(db.state_meta.get(policy_key(ref.session_id)))
+        receipt[receipt_case] = {'route': 'foreign-route', 'lineage': ['foreign'], 'policy': {}}[receipt_case]
+        db.state_meta.set(policy_key(ref.session_id), json.dumps(receipt))
+    authority.sessions.clear()
+    connection.actor = replace(connection.actor, subject='foreign')
+    reads = []
+
+    def unread(name):
+        def refused(*args, **kwargs):
+            reads.append(name)
+            raise AssertionError(f'{name} read before the receipt principal was authorized')
+        return refused
+
+    monkeypatch.setattr(db.sessions, 'metadata', unread('sessions.metadata'))
+    monkeypatch.setattr(db.sessions, 'list_row', unread('sessions.list_row'))
+    monkeypatch.setattr(session_local_recovery, 'restorable_receipt', unread('restorable_receipt'))
+    _no_writes(monkeypatch, db)
+    response = await connection.dispatch(_request(ref))
+    assert response.get('error', {}).get('message') == 'permission_denied', response
+    assert reads == [] and authority.sessions == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('subject', ['owner', 'foreign'])
+async def test_full_inspection_of_a_row_without_a_receipt_names_no_owner(owner, monkeypatch, subject):
+    """No stored principal exists to authorize, so owner and stranger get the same refusal; an absent id
+    stays not_found for both."""
+    _, _, authority, connection, ref = owner
+    db = authority.persistence
+    raw_holder(db)._write_sql('DELETE FROM state_meta WHERE key = ?', (policy_key(ref.session_id),))
+    assert db.state_meta.get(policy_key(ref.session_id)) is None
+    assert db.sessions.metadata(ref.session_id) is not None
+    authority.sessions.clear()
+    if subject == 'foreign':
+        connection.actor = replace(connection.actor, subject='foreign')
+    _no_writes(monkeypatch, db)
+    response = await connection.dispatch(_request(ref))
+    assert response.get('error', {}).get('message') == 'storage_unavailable', response
+    absent = await connection.dispatch(_request(ref, session_id='absent'))
+    assert absent.get('error', {}).get('message') == 'not_found', absent
+    assert authority.sessions == {}
+
