@@ -28,7 +28,7 @@ from persistence.sqlite.conversation._store.core import CANONICAL_BOT_CHAT_TITLE
 from persistence.sqlite.conversation._store.messages import _bump_conversation_generation, _display_messages_from_conn, _is_explicit_fork_child_row
 from persistence.sqlite.conversation._store.portability import _compact_session_cols
 from persistence.sqlite.conversation._store.session_list import (
-    ListProjection, picker_columns, project_compression_tips as _project_compression_tips,
+    ListProjection, list_row, picker_columns, project_compression_tips as _project_compression_tips,
 )
 from persistence.sqlite.conversation._store.write_guards import _guarded_ids
 
@@ -1304,14 +1304,6 @@ def list_recent_sessions_bounded(
     return sessions
 
 
-def _list_row(row: sqlite3.Row) -> dict[str, Any]:
-    """Project a list_sessions_rich row: shape the preview, drop internal ordering columns."""
-    s = _session_row_dict(row)
-    s["preview"] = _shape_preview(s.pop("_preview_raw", ""))
-    s.pop("_effective_last_active", None)
-    return s
-
-
 def list_sessions_rich(
     holder: StoreHolder, source: str | None = None, sources: list[str] | None = None, exclude_sources: list[str] | None = None,
     cwd_prefix: str | None = None, limit: int = 20, offset: int = 0, include_children: bool = False,
@@ -1459,7 +1451,7 @@ def _list_sessions_rows(
                 LIMIT ? OFFSET ?
             """
         params.extend([limit, offset])
-    sessions = [_list_row(row) for row in holder._read_all(query, params)]
+    sessions = [list_row(row) for row in holder._read_all(query, params)]
     # Pinned back-fill runs BEFORE compression projection so a back-filled root
     # projects to its tip like any other row. Do not inherit the archived
     # constraint: the sidebar lists with include_archived=False, and a pin
@@ -1486,7 +1478,7 @@ def _list_sessions_rows(
                 ORDER BY s.started_at DESC
             """
         for row in holder._read_all(pinned_query, pinned_params):
-            s = _list_row(row)
+            s = list_row(row)
             if s["id"] not in seen_ids:
                 seen_ids.add(s["id"])
                 sessions.append(s)

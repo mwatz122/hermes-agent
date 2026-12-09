@@ -1285,7 +1285,7 @@ class StoreHolder:
                 self._raise_if_db_replaced()
 
     @contextmanager
-    def committed_identity_read(self) -> Iterator[None]:
+    def committed_identity_read(self) -> Generator[None, None, None]:
         """Fence a committed identity projection against replacement before and during its reads."""
         self._check_committed_identity_generation()
         try:

@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 from enum import Enum
+import sqlite3
 from typing import Any
+from persistence.sqlite.conversation._store.core import _session_row_dict
 from persistence.sqlite.conversation._store.compression import get_compression_chain
 from persistence.sqlite.conversation._store.portability import _get_session_rich_rows_batch
 from persistence.sqlite.conversation._store.sql_common import _id_chunks, _placeholders
@@ -15,6 +17,14 @@ class ListProjection(Enum):
     RICH = 'rich'
     COMPACT = 'compact'
     PICKER = 'picker'
+
+
+def list_row(row: sqlite3.Row) -> dict[str, Any]:
+    """Project a listing row without its internal ordering columns."""
+    result = _session_row_dict(row)
+    result['preview'] = _shape_preview(result.pop('_preview_raw', ''))
+    result.pop('_effective_last_active', None)
+    return result
 
 
 PICKER_COLUMNS = (
