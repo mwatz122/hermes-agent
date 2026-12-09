@@ -12,8 +12,9 @@ import json
 import pytest
 
 from persistence import AuthorityRefusal, FenceStale, SessionId, StaleFenceKind, TurnLeaseLost
-from persistence.authority.bindings import NewSessionBinding
+from persistence.authority.bindings import NewSessionBinding, local_session_id
 from persistence.conversation.sessions import NewSession
+from tests.contracts._reference import open_reference_backend
 from tests.contracts._reference._authority import InjectedFailure, authority_state
 from tests.contracts._reference.authority.bindings import BETWEEN_ROUTE_AND_RECEIPT, BETWEEN_SESSION_AND_ROUTE
 from tests.contracts.conftest import require_capability, require_failpoints
@@ -59,6 +60,91 @@ def assert_refusal(call, reason: str) -> None:
     with pytest.raises(AuthorityRefusal) as caught:
         call()
     assert caught.value.reason == reason
+
+
+def test_receipt_identity_visibility_and_strict_restorable(backend, scope_a):
+    store = backend.open(scope_a)
+    sid = local_session_id("default", "user-1", "req-1")
+    original = make_binding(sid, policy={"private": "not part of identity"})
+    receipt = store.bindings.reserve(epoch=begin(store), binding=original, owner=None).binding
+    identity = store.bindings.receipt_identity(sid)
+    assert identity["session_id"] == sid and identity["principal_id"] == original.principal_id
+    assert "policy" not in identity
+    assert store.bindings.restorable(receipt) == receipt
+    assert store.bindings.restorable(receipt, require_unambiguous=True) == receipt
+    assert store.sessions.visibility_flags(sid) == (False, False)
+    store.sessions.set_archived(sid, True)
+    store.sessions.set_hidden(sid, True)
+    assert store.sessions.visibility_flags(sid) == (True, True)
+    assert store.sessions.visibility_flags("missing") is None
+    store.sessions.create(NewSession(session_id="ordinary", source="cli"))
+    assert_refusal(lambda: store.bindings.receipt_identity("missing"), "not_found")
+    assert_refusal(lambda: store.bindings.receipt_identity("ordinary"), "not_found")
+    assert_refusal(lambda: store.bindings.receipt("ordinary"), "storage_unavailable")
+    # The read-only legacy resolution still allows a compression-ended tip whose
+    # successor has not been published. Metadata must not infer a visibility proof.
+    store.sessions.end(sid, "compression")
+    assert store.bindings.restorable(receipt) == receipt
+    assert_refusal(lambda: store.bindings.restorable(receipt, require_unambiguous=True), "storage_unavailable")
+    for child_id in ("compressed-once", "competing-child"):
+        store.sessions.create(NewSession(session_id=child_id, source="local", parent_session_id=sid,
+                                         session_key=receipt.route, chat_id=sid, user_id=receipt.principal_id))
+        if child_id == "compressed-once":
+            assert store.bindings.restorable(receipt, require_unambiguous=True).current_target == child_id
+    assert store.bindings.restorable(receipt).current_target in ("compressed-once", "competing-child")
+    assert_refusal(lambda: store.bindings.restorable(receipt, require_unambiguous=True), "storage_unavailable")
+
+
+@pytest.mark.parametrize("case", ["cold", "missing-route"])
+def test_reference_strict_restorable_refusal_leaves_committed_state_unchanged(scope_a, scope_b, case):
+    with open_reference_backend() as backend:
+        store = backend.open(scope_a)
+        donor = backend.open(scope_b) if case == "cold" else store
+        sid = local_session_id("default", "user-1", "req-1")
+        receipt = donor.bindings.reserve(epoch=begin(donor), binding=make_binding(sid), owner=None).binding
+        if case == "missing-route":
+            store.sessions.end(sid, "compression")
+            store.sessions.create(NewSession(session_id="child", source="cli", parent_session_id=sid,
+                                             session_key=receipt.route, chat_id=sid, user_id=receipt.principal_id))
+            # A legacy compaction with matching identity still cannot be resolved without its route.
+            backend.scope_store(scope_a).pop("routing")
+        before = backend._stored_state()
+        with store.messages.read_snapshot() as consistent:
+            assert_refusal(lambda: store.bindings.restorable(receipt, require_unambiguous=True), "storage_unavailable")
+            if case == "cold":
+                assert_refusal(lambda: store.bindings.receipt_identity(sid), "not_found")
+            assert backend._stored_state() == before
+            assert consistent()
+
+
+@pytest.mark.parametrize("read", ["metadata", "visibility_flags", "current_epoch"])
+@pytest.mark.parametrize("has_row", [False, True], ids=["cold-scope", "no-authority"])
+def test_reference_committed_identity_reads_do_not_initialize_storage(scope_a, scope_b, read, has_row):
+    with open_reference_backend() as backend:
+        sid = SessionId("ordinary")
+        neighbor = backend.open(scope_b)
+        begin(neighbor)
+        neighbor.sessions.create(NewSession(session_id=sid, source="cli"))
+        store = backend.open(scope_a)
+        if has_row:
+            store.sessions.create(NewSession(session_id=sid, source="cli"))
+            store.sessions.set_archived(sid, True)
+            backend.scope_store(scope_a).pop("authority")
+        before = backend._stored_state()
+        with store.messages.read_snapshot() as consistent:
+            if read == "current_epoch":
+                assert store.runtime.current_epoch() is None
+            elif read == "visibility_flags":
+                assert store.sessions.visibility_flags(sid) == ((True, False) if has_row else None)
+            else:
+                metadata = store.sessions.metadata(sid)
+                if has_row:
+                    assert metadata.session_id == sid
+                    assert (metadata.runtime_revision, metadata.runtime_generation) == (0, 0)
+                else:
+                    assert metadata is None
+            assert backend._stored_state() == before
+            assert consistent()
 
 
 def _kwargs(binding: NewSessionBinding) -> dict:

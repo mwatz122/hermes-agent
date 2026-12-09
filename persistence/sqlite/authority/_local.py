@@ -125,12 +125,19 @@ def release_handed_off_receipts(holder, *, epoch, lanes):
     return holder._execute_write(write)
 
 
-def local_receipt(holder, session_id):
+def local_receipt(holder, session_id, *, include_policy=True):
     from ..conversation._store.local import POLICY_PREFIX
+    key = POLICY_PREFIX + session_id
     with holder._read_ctx() as conn:
-        row = conn.execute('SELECT value FROM state_meta WHERE key=?', (POLICY_PREFIX + session_id,)).fetchone()
+        if include_policy:
+            row = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
+        else:
+            # Address only the receipt. Until its principal is authorized, the
+            # existence of a corresponding session row is not observable.
+            row = conn.execute("SELECT json_remove(value, '$.policy') FROM state_meta WHERE key=?",
+                               (key,)).fetchone()
     if row is None:
-        raise AuthorityRefusal('storage_unavailable')
+        raise AuthorityRefusal('storage_unavailable' if include_policy else 'not_found')
     try:
         value = json.loads(row[0])
         if not isinstance(value, dict):
@@ -308,14 +315,14 @@ def with_adopted_compression(receipt, children):
                 lineage=[*receipt.get('lineage', [receipt['session_id']]), *children])
 
 
-def restorable(holder, receipt):
+def restorable(holder, receipt, *, require_unambiguous=False):
     """*receipt* as a restore would commit it (any adoptable compression adopted), validated, in one read."""
     from ..conversation._store.local_lineage import validate_local_lineage
     with holder._read_ctx() as conn:
         adoptable = adoptable_compression(conn, receipt)
         if adoptable is not None:
             receipt = with_adopted_compression(receipt, adoptable[0])
-        validate_local_lineage(conn, receipt)
+        validate_local_lineage(conn, receipt, require_unambiguous=require_unambiguous)
     return receipt
 
 

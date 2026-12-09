@@ -293,6 +293,13 @@ class SessionBindingRepository(Protocol):
         """The stored creation receipt; no receipt, an undecodable one or one that is not an object is ``storage_unavailable``. The identity is not checked against the addressed id."""
         ...
 
+    def receipt_identity(self, session_id: SessionId) -> Mapping[str, JsonValue]:
+        """Stored local receipt fields without the private launch policy. The caller authorizes
+        the principal and validates the route and lineage before using this projection. No receipt
+        is ``not_found``, regardless of whether the session row exists. An invalid stored receipt is
+        not treated as missing."""
+        ...
+
     def local_session_ids(self) -> list[SessionId]:
         """Every id holding a creation receipt, in store order."""
         ...
@@ -321,8 +328,12 @@ class SessionBindingRepository(Protocol):
         """Whether ``adopt_untracked_compression`` would adopt steps for this receipt."""
         ...
 
-    def restorable(self, receipt: SessionBinding) -> SessionBinding:
-        """The passed receipt as a restore would commit it, in one read that writes nothing: the compression steps ``adopt_untracked_compression`` would adopt appended to its lineage and its target moved to the last (the receipt unchanged when there are none), then validated as ``validate_lineage`` does, refusing as it does."""
+    def restorable(self, receipt: SessionBinding, *, require_unambiguous: bool = False) -> SessionBinding:
+        """The passed receipt as a restore would commit it, in one read that writes nothing.
+
+        With ``require_unambiguous``, refuse multiple plausible compression children or a
+        compression-ended tip with no qualified successor. Neither is current visibility proof.
+        """
         ...
 
     def authorize_history(self, *, session_id: SessionId, profile_id: str, subject: str, may_create: bool, native_transport: bool | None = None, owner: OwnerRule | None) -> bool:

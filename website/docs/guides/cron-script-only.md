@@ -144,6 +144,7 @@ That's the whole thing. No prompt, no skill, no model.
 | Exit 0, non-empty stdout | stdout is delivered verbatim |
 | Exit 0, empty stdout | Silent tick — no delivery |
 | Exit 0, stdout contains `{"wakeAgent": false}` on the last line | Silent tick (shared gate with LLM jobs) |
+| Exit 0, last line exactly `{"incidentRecovery": false}` | Line removed; the rest is delivered (or silent) and the job's open failure incidents are kept, not resolved. Advertised to the script as `HERMES_CRON_INCIDENT_RECOVERY=1` |
 | Non-zero exit code | Error alert is delivered (so a broken watchdog doesn't fail silently) |
 | Script timeout | Error alert is delivered |
 

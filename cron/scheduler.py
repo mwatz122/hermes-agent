@@ -1453,7 +1453,11 @@ def _run_no_agent_job(
 ) -> tuple[bool, str, str, Optional[str]]:
     """no_agent short-circuit — the script IS the job (no AIAgent, no tokens). stdout → delivered
     verbatim; empty stdout or wakeAgent=false → silent success; non-zero exit/timeout → error alert.
+    A success whose final line is ``{"incidentRecovery": false}`` loses that line and sets the
+    single-run ``job["_incident_recovery"] = False``: ``_compose_run_delivery`` delivers the rest on
+    the success route without resolving the job's open incidents.
     """
+    job.pop("_incident_recovery", None)  # single-run: a reused job dict never carries a verdict
     prepare_no_agent_delivery(job, job_id)  # .env + delivery code loaded before the script runs
     script_path = job.get("script")
     # Legacy/hand-edited no_agent job without a script: pause it, or it re-fires every tick.
@@ -1482,6 +1486,12 @@ def _run_no_agent_job(
             f"Time: {now_iso}"
         )
         return False, f"{header}**Status:** script failed\n\n{output}\n", alert, output
+
+    output, counts_as_recovery = _split_incident_recovery(output)
+    if not counts_as_recovery:
+        job["_incident_recovery"] = False
+        logger.info(
+            "Job '%s' (no_agent): script reported no recovery evidence; open incidents kept", job_id)
 
     # wakeAgent=false is a silent signal, same as empty stdout.
     if not _parse_wake_gate(output):
@@ -2791,6 +2801,8 @@ def _compose_run_delivery(
     silent_alert, incident_acked, failure_incident_id)``; ``silent_alert``: an alert-once marker
     says the operator was already told, deliver nothing. ``agent_declared``: *error* is the
     agent's own ``[CRON_FAILURE]`` evidence, delivered verbatim."""
+    # Popped on every path: a failed or interrupted run ignores it, and it never outlives the run.
+    counts_as_recovery = job.pop("_incident_recovery", True) is not False or not job.get("no_agent")
     err = str(error) if error else ""
     runtime_error = "" if agent_declared else err  # An agent may quote a previous preflight error.
     blocked_config_silent = BLOCKED_CONFIG_SILENT_MARKER in runtime_error
@@ -2804,7 +2816,8 @@ def _compose_run_delivery(
         deliver_content = blocked_config_notice(job.get("name") or job["id"], _pf_text)
     elif success:
         deliver_content = final_response
-        _resolve_incidents_for_recovered_job(job)
+        if counts_as_recovery:
+            _resolve_incidents_for_recovered_job(job)
     else:
         # Record the job+error signature once; withhold the per-run ping while the operator
         # already acked it (closed) or was already told (alerted, inside the reminder cooldown).
@@ -2823,8 +2836,17 @@ def _compose_run_delivery(
             ) + _failure_streak_nudge(job)
         else:
             from cron.quota_hold import hold_notice
+            # no_agent: _run_no_agent_job already composed the full redacted alert around this exact
+            # error, and the one-line summary's budget is spent on stderr (which comes first).
+            # Containment keeps an interrupted run's ordinary stdout off this path; script
+            # timeouts keep their dedicated notice.
+            no_agent_alert = bool(
+                job.get("no_agent") and err.strip() and err.strip() in (final_response or "")
+                and not err.lstrip().lower().startswith("script timed out"))
             deliver_content = (
-                _summarize_cron_failure_for_delivery(job, error) + _failure_streak_nudge(job)
+                (final_response.strip() if no_agent_alert
+                 else _summarize_cron_failure_for_delivery(job, error))
+                + _failure_streak_nudge(job)
                 # The one alert on entering a provider-window hold says so (#89376).
                 + hold_notice(job, job.get("_quota_hold_seconds"))
             )
@@ -4234,7 +4256,7 @@ from cron.scheduler_script import (
 from cron.scheduler_prompt import (
     _PROMPT_FRAME, _PROMPT_HEADING, _PROMPT_SEPARATOR, _RESPONSE_FRAME, _RESPONSE_HEADING,
     _RESPONSE_TERMINATOR, _block_and_pause_job, _build_job_prompt, _guard_job_credential_exfil,
-    _job_doc_header, _parse_wake_gate,
+    _job_doc_header, _parse_wake_gate, _split_incident_recovery,
 )
 from cron.scheduler_preflight import (
     BLOCKED_CONFIG_MARKER, BLOCKED_CONFIG_SILENT_MARKER, _cron_preflight_enabled,

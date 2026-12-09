@@ -78,7 +78,9 @@ __all__ = [
     "SessionLineageKind",
     "SessionListEntry",
     "SessionListRow",
+    "SessionMetadata",
     "SessionOrder",
+    "SessionPickerEntry",
     "SessionQuery",
     "SessionRecencyEntry",
     "SessionRecord",
@@ -591,6 +593,51 @@ class SessionListEntry:
         if self.first_branch_message:
             row["first_branch_message"] = self.first_branch_message
         return row
+
+
+@dataclass(frozen=True, slots=True)
+class SessionMetadata:
+    """Committed identity, lifecycle and picker cells of one physical row, without usage or
+    prompt/tool snapshots. Reads never drain queued accounting: a model or identity backfill
+    carried by that queue appears only after its transaction commits. A picker entry may project a
+    compression root onto its tip; authorization must re-read the physical row with ``metadata``.
+    """
+
+    session_id: SessionId
+    source: str
+    user_id: Optional[str]
+    session_key: Optional[str]
+    chat_id: Optional[str]
+    chat_type: Optional[str]
+    thread_id: Optional[str]
+    display_name: Optional[str]
+    origin: Optional[Mapping[str, JsonValue]]
+    profile_name: Optional[str]
+    transport_profile: Optional[str]
+    title: Optional[str]
+    model: Optional[str]
+    started_at: float
+    ended_at: Optional[float]
+    end_reason: Optional[str]
+    message_count: int
+    git_branch: Optional[str]
+    pinned: bool
+    runtime_revision: int
+    runtime_generation: int
+
+
+@dataclass(frozen=True, slots=True)
+class SessionPickerEntry:
+    """A usage-free picker page entry, with the same root/tip projection and window as
+    ``list_sessions``. Its physical identity is re-read before authorization.
+    """
+
+    session: SessionMetadata
+    preview: str
+    last_active: Optional[float]
+    lineage_root_id: Optional[SessionId] = None
+    lineage_ids: tuple[SessionId, ...] = ()
+    continuation_kind: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1121,6 +1168,21 @@ class SessionRepository(Protocol):
         """The row, after queued usage is flushed; on a thread running an asyncio event loop the read does not wait for the usage writer and sees the committed totals."""
         ...
 
+    def metadata(self, session_id: SessionId) -> Optional[SessionMetadata]:
+        """Fresh committed identity/lifecycle/picker cells of this physical row; no accounting
+        drain or prompt/tool hydration. Missing rows return ``None``; a stale or quarantined
+        store refuses instead of serving identity from a retired generation.
+        """
+        ...
+
+    def picker_sessions(
+        self, query: SessionQuery, window: SessionWindow = SessionWindow(limit=20),
+    ) -> tuple[SessionPickerEntry, ...]:
+        """``list_sessions``' filters, order, window and lineage projection using only committed
+        picker metadata. Does not drain accounting or hydrate prompt/tool snapshots.
+        """
+        ...
+
     def owns_session(self, session_id: SessionId) -> bool:
         """Whether the row exists and its owner is unset or the scope's profile."""
         ...
@@ -1231,6 +1293,10 @@ class SessionRepository(Protocol):
 
     def list_row(self, session_id: SessionId) -> Optional[SessionListRow]:
         """The picker columns of one row."""
+        ...
+
+    def visibility_flags(self, session_id: SessionId) -> Optional[tuple[bool, bool]]:
+        """An exact physical row's committed (archived, hidden) flags, without picker or content columns."""
         ...
 
     def summary(self, session_id: SessionId, *, compact_rows: bool = False) -> Optional[SessionListEntry]:

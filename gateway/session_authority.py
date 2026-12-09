@@ -381,7 +381,7 @@ class SessionAuthority:
         return rows if live is None else masked_pending(live, rows, shown)
 
     def _handle(self, ref):
-        row = authority_persistence(self).sessions.get(ref.session_id)
+        row = authority_persistence(self).sessions.metadata(ref.session_id)
         if row is None:  # deleted after ``authorize``: the commit lands before the retirement runs
             raise AuthorityRefusal('not_found')
         pending = self._pending_rows(ref)

@@ -49,6 +49,20 @@ def _adopt(authority, sid, receipt):
         epoch=authority.epoch, session_id=sid, expected=_binding(receipt))
 
 
+async def adopt_for_request(authority, ref, method):
+    """A first exact-ID request may need restore catch-up; inspection must never write it.
+
+    The dispatcher calls this before its handler. Keep the non-restoring read out of this
+    path even for a missing live entry, an invalid receipt or a later authorization refusal.
+    """
+    if (method not in {'session.inspect', 'session.inspect.metadata', 'session.inspect.metadata.batch'}
+            and isinstance(ref.session_id, str) and ref.session_id
+            and not getattr(authority, 'retiring', False)
+            and ref.profile_id == getattr(authority, 'profile_id', None)
+            and ref.session_id not in getattr(authority, 'sessions', {ref.session_id: None})):
+        await adopt_before_restore(authority, ref.session_id)
+
+
 async def adopt_before_restore(authority, sid, *, tracked=True):
     """Commit *sid*'s due catch-up in a worker, so the restore that follows only reads.
 

@@ -11,6 +11,7 @@ from typing import Any, Optional
 
 from persistence import AuthorityRefusal, ProfileScope
 from persistence.authority.bindings import local_session_id
+from persistence.conversation.sessions import is_corrupt_model_config, parse_model_config
 
 from ..gateway.routing import StoredRoute
 
@@ -61,7 +62,8 @@ def legacy_lineage_root(meta: dict[str, Any], receipt: dict[str, Any]) -> str:
     return str(root)
 
 
-def validate_local_lineage(handle: Any, scope: ProfileScope, meta: dict[str, Any], sessions: dict[str, Any], receipt: dict[str, Any]) -> str:
+def validate_local_lineage(handle: Any, scope: ProfileScope, meta: dict[str, Any], sessions: dict[str, Any],
+                           receipt: dict[str, Any], *, require_unambiguous: bool = False) -> str:
     """The validated receipt lineage's tip, else ``storage_unavailable``."""
     if "legacy_session_id" not in receipt and receipt["session_id"] != local_session_id(receipt["profile_id"], receipt["principal_id"], receipt["request_id"]):
         raise _unavailable()
@@ -75,12 +77,20 @@ def validate_local_lineage(handle: Any, scope: ProfileScope, meta: dict[str, Any
         if parent is None or child is None or child["parent_session_id"] != parent_id:
             raise _unavailable()
         if parent["end_reason"] == "session_reset":
-            valid = (child.get("model_config") or {}).get("_reset_from") == parent_id
+            valid = parse_model_config(child.get("model_config")).get("_reset_from") == parent_id
+        elif require_unambiguous:
+            candidates = handle.lineage._chain_children(sessions, parent_id)
+            valid = (len(candidates) == 1 and candidates[0]["session_id"] == child_id
+                     and not is_corrupt_model_config(child["model_config"]))
         else:
             valid = parent["end_reason"] == "compression" and _chain_step(handle, scope, sessions, parent_id) == child_id
         if not valid:
             raise _unavailable()
-    if _chain_step(handle, scope, sessions, lineage[-1]) is not None:
+    if require_unambiguous:
+        tip = sessions.get(lineage[-1])
+        if tip is None or tip["end_reason"] == "compression":
+            raise _unavailable()
+    elif _chain_step(handle, scope, sessions, lineage[-1]) is not None:
         raise _unavailable()
     return str(lineage[-1])
 
@@ -130,7 +140,7 @@ def _routes(tables: dict[str, Any]) -> dict[str, StoredRoute]:
 
 def routed_entry(tables: dict[str, Any], route: str, tip: str) -> Optional[dict[str, Any]]:
     """``route``'s routing entry while it still targets ``tip``, else None."""
-    stored = _routes(tables).get(route)
+    stored = tables.get("routing", {}).get("", {}).get(route)
     routed = json.loads(stored.text(route)) if stored is not None else None
     return routed if routed is not None and routed["session_id"] == tip else None
 
@@ -198,7 +208,7 @@ def _untracked_steps(handle: Any, scope: ProfileScope, sessions: dict[str, Any],
 
 def adoptable_compression(handle: Any, scope: ProfileScope, tables: dict[str, Any], receipt: dict[str, Any]) -> Optional[tuple[list[str], dict[str, Any]]]:
     """``(steps, routed)`` when every compression step past the tip carries the receipt's route, owner and principal and the route still targets the tip, else None."""
-    sessions = tables.setdefault("sessions", {})
+    sessions = tables.get("sessions", {})
     tip = receipt["entry"]["session_id"]
     children = _untracked_steps(handle, scope, sessions, tip, receipt.get("lineage", [receipt["session_id"]]))
     if not children:

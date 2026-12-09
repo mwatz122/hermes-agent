@@ -576,7 +576,7 @@ def advance_conversation_generation(backend: InMemoryBackend, scope: ProfileScop
 
 def newest_transcript_timestamp(backend: InMemoryBackend, scope: ProfileScope, session_id: str) -> Optional[datetime]:
     """The newest stored row timestamp of ``session_id`` over every visibility, or None without rows (the transcript arm of a listing's ``last_active``)."""
-    transcript = transcripts_of(backend, scope).get(session_id)
+    transcript = backend.scope_store(scope).get("messages", {}).get("transcripts", {}).get(session_id)
     if transcript is None or not transcript.rows:
         return None
     return datetime.fromtimestamp(max(row.epoch for row in transcript.rows), UTC)

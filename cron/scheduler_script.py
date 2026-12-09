@@ -33,6 +33,10 @@ if TYPE_CHECKING:
 # Log-record parity with the origin module.
 logger = logging.getLogger("cron.scheduler")
 
+# Set to "1" for a no_agent job's script: the scheduler reads its ``{"incidentRecovery": false}``
+# result line (``scheduler_prompt._split_incident_recovery``). Never inherited by other scripts.
+INCIDENT_RECOVERY_ENV = "HERMES_CRON_INCIDENT_RECOVERY"
+
 
 def _positive_int(raw) -> Optional[int]:
     """``int(float(raw))`` when > 0, else None; raises on unparsable input."""
@@ -446,6 +450,7 @@ def _script_argv(
 def _run_job_script(
     script_path: str, workdir: Optional[str] = None,
     cancel_event: Optional[_CancelEventLike] = None, interpreter: Optional[str] = None,
+    advertise_incident_recovery: bool = False,
 ) -> tuple[bool, str]:
     """Execute a cron job's script and return ``(success, output)``; on failure *output* is the
     error message for the LLM to report. Env goes through ``build_subprocess_env`` (SECURITY.md
@@ -456,7 +461,9 @@ def _run_job_script(
     Absolute and ~-prefixed paths are also validated to ensure they stay within the scripts dir. workdir:
     Optional absolute path to use as the script's cwd. When set, the subprocess runs in this directory
     instead of the scripts-dir parent. See #69396. interpreter: the job's optional Python for
-    ``.py`` scripts (#8714).
+    ``.py`` scripts (#8714). advertise_incident_recovery: set ``INCIDENT_RECOVERY_ENV`` for a
+    no_agent job's own script, the one place its ``incidentRecovery`` result line is read; every
+    other script has the name removed so the gateway's environment cannot advertise it.
     """
     from tools.context import host_feature_refusal
     if refusal := host_feature_refusal("cron_scripts", "A cron script"):
@@ -498,6 +505,9 @@ def _run_job_script(
         # env itself — no raw copy at the spawn site (test_subprocess_env_guard).
         env = build_subprocess_env(strip_launch_profile=True)
         env.update(env_overlay)
+        env.pop(INCIDENT_RECOVERY_ENV, None)
+        if advertise_incident_recovery:
+            env[INCIDENT_RECOVERY_ENV] = "1"
         # Subprocess cwd only (default: scripts-dir parent). NEVER os.chdir() the process.
         # Use the job's workdir as the subprocess cwd when configured, otherwise default to the scripts-dir
         # parent (back-compat). NEVER mutate the Python process cwd — that would leak into concurrent
@@ -577,8 +587,11 @@ def _run_job_script_with_claim_heartbeat(
     Recurring/unclaimed runs have no durable claim → no thread. The owner is captured from the
     dispatched job, never re-read, so a stale runner cannot extend a replacement owner's claim."""
     def run() -> tuple[bool, str]:
+        # A no_agent job's script is the job, so only its result line is read for incidentRecovery;
+        # an agent job's pre-run script is prompt input and is never told otherwise.
         return _run_job_script(script_path, workdir=workdir, cancel_event=cancel_event,
-                               interpreter=job.get("interpreter"))
+                               interpreter=job.get("interpreter"),
+                               advertise_incident_recovery=bool(job.get("no_agent")))
 
     schedule = job.get("schedule")
     claim = job.get("run_claim")

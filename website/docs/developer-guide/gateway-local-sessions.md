@@ -87,6 +87,45 @@ admission, not inference completion. Closing every viewer leaves the execution a
 pending approval alive. A new viewer can resume the same identity and answer through
 `approval.respond({session_id, execution_generation, prompt_id, choice})`.
 
+## Inspect without restoring
+
+An owner advertising `session-inspect-v1` in `runtime.describe.capabilities` supports
+`session.inspect({session_id})`, with the same optional profile selector as other canonical reads.
+It returns one store read generation of an exact canonical local receipt: `session_id`, `profile_id`,
+`instance_id`, `authority_epoch`, logical `revision` and `execution_generation`, current physical
+`resolved_id` and receipt `lineage`, physical `source`, `archived`, `hidden`, `ended_at`, `in_memory`,
+and the existing sanitized goal/loop/heartbeat `control` snapshot. Archive and hidden flags are
+facts about that segment, not an assertion that any particular listing includes it.
+
+This read requires `session:read` and the receipt owner or a verified operator of the same profile.
+It validates the receipt's policy, origin, route and lineage as restoration would, including a
+read-only projection of compression catch-up, but performs no adoption, route publication, viewer
+attachment, retirement-timer refresh or input admission. It loads no agent or control manager.
+A missing row is `not_found`; an invalid receipt, inconsistent store snapshot or unavailable store
+refuses. A replaced live session or epoch refuses as stale. Nonlocal or unbound legacy history is
+outside this projection and refuses rather than being adopted. Existing resume and control RPCs keep
+their own semantics and authorization; this observation is never a grant to act on the session.
+An older runtime lacks this method: clients must retain that refusal instead of substituting
+`session.info` or `session.resume`, which can restore ownership and perform compression adoption.
+
+For visibility-only clients, discover `session-inspect-metadata-v1` and call
+`session.inspect.metadata({session_id})`. This separate verb uses the same owner, receipt and
+snapshot checks and returns only identity, generation, lineage, `archived` and `hidden`. It
+does not load goal, loop or heartbeat state. When more than one compression child could
+continue the lineage, it refuses instead of using the picker's ranking. An owner advertising
+only `session-inspect-v1` does not support this projection. Do not fall back to full inspection
+for a metadata-only read.
+
+For an atomic decision across multiple IDs, discover `session-inspect-metadata-batch-v1`
+and call `session.inspect.metadata.batch({session_ids})`. The batch takes 1–16 distinct exact
+IDs of at most 256 characters. It returns the owner profile, instance and epoch, plus one
+projection slot per requested ID in the original order. Missing, foreign or individually
+stale subjects get null slots, which give no visibility proof. Store errors, mixed read
+generations and authority drift refuse the entire batch. Each positive slot has the same
+strict receipt and lineage fields as a single metadata inspection, all read in one store
+snapshot. The snapshot is an observation, not a lock on future visibility. Older runtimes
+with only single-session metadata cannot supply this proof.
+
 ## Deliberate behavior change: shared operator access
 
 Verified operators of the same agent's gateway may attach to canonical local sessions

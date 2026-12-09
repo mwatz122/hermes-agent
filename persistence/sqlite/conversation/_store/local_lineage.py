@@ -8,8 +8,8 @@ from persistence.sqlite.conversation._store.local import POLICY_PREFIX
 import itertools
 
 
-def validate_local_lineage(conn, receipt):
-    from persistence.sqlite.conversation._store.compression import _CHAIN_STEP_SQL
+def validate_local_lineage(conn, receipt, *, require_unambiguous=False):
+    from persistence.sqlite.conversation._store.compression import _CHAIN_CHILDREN_SQL, _CHAIN_STEP_SQL
     from persistence.authority.bindings import local_session_id
     if ('legacy_session_id' not in receipt and
             receipt['session_id'] != local_session_id(receipt['profile_id'], receipt['principal_id'], receipt['request_id'])):
@@ -28,11 +28,24 @@ def validate_local_lineage(conn, receipt):
         if parent['end_reason'] == 'session_reset':
             valid = json.loads(child['model_config'] or '{}').get('_reset_from') == parent_id
         else:
-            tip = conn.execute(_CHAIN_STEP_SQL, (parent_id,)).fetchone()
+            if require_unambiguous:
+                from persistence.conversation.sessions import is_corrupt_model_config
+                children = conn.execute(_CHAIN_CHILDREN_SQL + ' LIMIT 2', (parent_id,)).fetchall()
+                if len(children) != 1 or is_corrupt_model_config(child['model_config']):
+                    raise AuthorityRefusal('storage_unavailable')
+                tip = children[0]
+            else:
+                tip = conn.execute(_CHAIN_STEP_SQL, (parent_id,)).fetchone()
             valid = parent['end_reason'] == 'compression' and tip is not None and tip['id'] == child_id
         if not valid:
             raise AuthorityRefusal('storage_unavailable')
-    if conn.execute(_CHAIN_STEP_SQL, (lineage[-1],)).fetchone() is not None:
+    if require_unambiguous:
+        # An older writer can end the parent before publishing its successor. An archived
+        # parent then says nothing about the visibility of the eventual current session.
+        tip = conn.execute('SELECT end_reason FROM sessions WHERE id=?', (lineage[-1],)).fetchone()
+        if tip is None or tip['end_reason'] == 'compression':
+            raise AuthorityRefusal('storage_unavailable')
+    elif conn.execute(_CHAIN_STEP_SQL, (lineage[-1],)).fetchone() is not None:
         raise AuthorityRefusal('storage_unavailable')
     return lineage[-1]
 
