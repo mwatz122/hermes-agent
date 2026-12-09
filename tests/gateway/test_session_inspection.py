@@ -640,6 +640,30 @@ async def test_inspection_refuses_without_adoption_or_ownership_changes(owner, m
 
 
 @pytest.mark.asyncio
+async def test_full_inspection_authorizes_the_principal_before_reading_any_row(owner, monkeypatch):
+    """A same-profile session:read actor who is neither owner nor operator learns nothing from the
+    physical row: an existing foreign session is refused from its receipt identity alone, and an ID
+    with no receipt is not_found, before either reads a session row or the private launch policy."""
+    _, _, authority, connection, ref = owner
+    db = authority.persistence
+    authority.sessions.clear()
+    _no_writes(monkeypatch, db)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('full inspection read a session row or receipt policy before authorizing the principal')
+
+    connection.actor = replace(connection.actor, subject='foreign')
+    with monkeypatch.context() as unauthorized:
+        unauthorized.setattr(type(db.sessions), 'metadata', forbidden)
+        unauthorized.setattr(type(db.bindings), 'receipt', forbidden)
+        existing = await connection.dispatch(_request(ref))
+        missing = await connection.dispatch(_request(ref, session_id='absent'))
+    assert existing.get('error', {}).get('message') == 'permission_denied', existing
+    assert missing.get('error', {}).get('message') == 'not_found', missing
+    assert authority.sessions == {}
+
+
+@pytest.mark.asyncio
 async def test_full_inspection_still_refuses_malformed_controls(owner, monkeypatch):
     _, _, authority, connection, ref = owner
     db = authority.persistence

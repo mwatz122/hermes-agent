@@ -158,8 +158,14 @@ def _inspect_local(authority, actor, ref, live, epoch, metadata_only=False):
 
 
 def _inspection_projection(authority, actor, store, sid, live, epoch, *, metadata_only):
-    # Metadata authorizes from the projected receipt before interpreting any row data.
-    resolved = _inspection_receipt(authority, actor, store, sid, live, metadata_only=True) if metadata_only else None
+    # Both verbs authorize the receipt's principal before reading any row data, so a same-profile
+    # session:read actor who is neither owner nor operator cannot tell an existing foreign row
+    # from a missing one (no receipt is not_found, as in the metadata verb).
+    if metadata_only:
+        resolved = _inspection_receipt(authority, actor, store, sid, live, metadata_only=True)
+    else:
+        resolved = None
+        _authorize_inspection_principal(actor, store, sid)
     root = store.sessions.metadata(sid)
     if root is None:
         raise AuthorityRefusal('not_found')
@@ -183,6 +189,22 @@ def _inspection_projection(authority, actor, store, sid, live, epoch, *, metadat
         raise AuthorityRefusal('not_found')
     return {**identity, 'source': target.source, 'archived': visibility.archived, 'hidden': visibility.hidden,
             'ended_at': target.ended_at, 'in_memory': live is not None, 'control': control}
+
+
+def _authorize_inspection_principal(actor, store, sid):
+    """Refuse unless *actor* owns *sid*'s stored receipt or holds ``session:operator``, reading only
+    the policy-free receipt identity (``bindings.receipt_identity``) and no session row."""
+    from gateway.owner_identity import same_owner
+    try:
+        principal = store.bindings.receipt_identity(sid)['principal_id']
+    except AuthorityRefusal:
+        raise
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise AuthorityRefusal('storage_unavailable') from exc
+    if not isinstance(principal, str) or not principal:
+        raise AuthorityRefusal('storage_unavailable')
+    if not same_owner(principal, actor.subject) and 'session:operator' not in actor.capabilities:
+        raise AuthorityRefusal('permission_denied')
 
 
 def _inspection_receipt(authority, actor, store, sid, live, *, metadata_only=False):
